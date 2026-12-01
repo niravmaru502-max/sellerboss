@@ -54,12 +54,12 @@ service cloud.firestore {
       return val is int || val is float;
     }
 
-    function isOptNum(data, key) {
-      return !(key in data) || isNum(data[key]);
-    }
-
     function isMarketplace(val) {
       return val == 'Amazon' || val == 'Flipkart';
+    }
+
+    function isRecordSource(val) {
+      return val == 'manual' || val == 'imported';
     }
 
     function isOwnerResource() {
@@ -99,438 +99,315 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
-    function isValidProduct(data) {
+    function isValidFirm(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'code', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'ownerId', 'name', 'code', 'gstin', 'pan', 'state', 'address',
+          'contactEmail', 'contactPhone', 'notes', 'isActive', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId == request.auth.uid &&
+        isStr(data.name, 1, 120) &&
+        isStr(data.code, 1, 20) &&
+        isOptStr(data, 'gstin', 20) &&
+        isOptStr(data, 'pan', 20) &&
+        isOptStr(data, 'state', 60) &&
+        isOptStr(data, 'address', 300) &&
+        isOptStr(data, 'contactEmail', 200) &&
+        isOptStr(data, 'contactPhone', 30) &&
+        isOptStr(data, 'notes', 300) &&
+        data.isActive is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSellerAccount(data) {
       return data.keys().hasAll([
-          'ownerId', 'name', 'sku', 'purchasePrice', 'mrp',
-          'amazonPrice', 'flipkartPrice', 'gstRate', 'openingStock',
-          'reorderLevel', 'isDemo', 'createdAt', 'updatedAt'
+          'ownerId', 'firmId', 'marketplace', 'accountName',
+          'defaultCommissionPct', 'defaultShippingCharge', 'isActive', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'ownerId', 'name', 'sku', 'asin', 'fsn', 'category',
-          'purchasePrice', 'mrp', 'amazonPrice', 'flipkartPrice',
-          'gstRate', 'openingStock', 'reorderLevel', 'imageUrl',
-          'isDemo', 'createdAt', 'updatedAt'
+          'ownerId', 'firmId', 'marketplace', 'accountName', 'sellerId',
+          'bankAccountLabel', 'defaultCommissionPct', 'defaultShippingCharge',
+          'isActive', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.firmId) &&
+        isMarketplace(data.marketplace) &&
+        isStr(data.accountName, 1, 120) &&
+        isOptStr(data, 'sellerId', 80) &&
+        isOptStr(data, 'bankAccountLabel', 120) &&
+        isNum(data.defaultCommissionPct) && data.defaultCommissionPct >= 0 && data.defaultCommissionPct <= 100 &&
+        isNum(data.defaultShippingCharge) && data.defaultShippingCharge >= 0 &&
+        data.isActive is bool &&
+        isOptStr(data, 'notes', 300) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'sku', 'category', 'purchasePrice', 'sellingPrice',
+          'openingStock', 'currentStock', 'damagedStock', 'returnedStock',
+          'reorderLevel', 'marketplace', 'firmId', 'sellerAccountId', 'source',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'name', 'sku', 'category', 'purchasePrice', 'sellingPrice',
+          'openingStock', 'currentStock', 'damagedStock', 'returnedStock',
+          'reorderLevel', 'marketplace', 'firmId', 'sellerAccountId',
+          'description', 'source', 'createdAt', 'updatedAt'
         ]) &&
         data.ownerId == request.auth.uid &&
         isStr(data.name, 1, 200) &&
         isStr(data.sku, 1, 80) &&
-        isOptStr(data, 'asin', 40) &&
-        isOptStr(data, 'fsn', 40) &&
-        isOptStr(data, 'category', 100) &&
+        isStr(data.category, 1, 100) &&
         isNum(data.purchasePrice) && data.purchasePrice >= 0 &&
-        isNum(data.mrp) && data.mrp >= 0 &&
-        isNum(data.amazonPrice) && data.amazonPrice >= 0 &&
-        isNum(data.flipkartPrice) && data.flipkartPrice >= 0 &&
-        isNum(data.gstRate) && data.gstRate >= 0 && data.gstRate <= 100 &&
+        isNum(data.sellingPrice) && data.sellingPrice >= 0 &&
         isNum(data.openingStock) && data.openingStock >= 0 &&
-        isNum(data.reorderLevel) && data.reorderLevel >= 0 &&
-        isOptStr(data, 'imageUrl', 1000) &&
-        data.isDemo is bool &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidMarketplaceListing(data) {
-      return data.keys().hasAll([
-          'ownerId', 'productId', 'sku', 'marketplace', 'externalId',
-          'sellingPrice', 'status', 'isDemo', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'ownerId', 'productId', 'sku', 'marketplace', 'externalId',
-          'listingTitle', 'sellingPrice', 'status', 'isDemo', 'createdAt', 'updatedAt'
-        ]) &&
-        data.ownerId == request.auth.uid &&
-        isValidId(data.productId) &&
-        isStr(data.sku, 1, 80) &&
-        isMarketplace(data.marketplace) &&
-        isStr(data.externalId, 1, 80) &&
-        isOptStr(data, 'listingTitle', 220) &&
-        isNum(data.sellingPrice) && data.sellingPrice >= 0 &&
-        data.status in ['Active', 'Inactive', 'Suppressed'] &&
-        data.isDemo is bool &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidOrder(data) {
-      return data.keys().hasAll([
-          'ownerId', 'orderId', 'marketplace', 'orderDate', 'productName',
-          'sku', 'quantity', 'sellingPrice', 'totalAmount', 'orderStatus',
-          'paymentStatus', 'isDemo', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'ownerId', 'orderId', 'marketplace', 'orderDate', 'productId',
-          'productName', 'sku', 'quantity', 'sellingPrice', 'totalAmount',
-          'orderStatus', 'paymentStatus', 'customerState', 'marketplaceFee',
-          'shippingCharge', 'packagingCost', 'productCostSnapshot',
-          'gstAmount', 'tcsAmount', 'tdsAmount', 'settlementStatus',
-          'settledAmount', 'isDemo', 'createdAt', 'updatedAt'
-        ]) &&
-        data.ownerId == request.auth.uid &&
-        isStr(data.orderId, 1, 80) &&
-        isMarketplace(data.marketplace) &&
-        isStr(data.orderDate, 8, 32) &&
-        isOptStr(data, 'productId', 128) &&
-        isStr(data.productName, 1, 200) &&
-        isStr(data.sku, 1, 80) &&
-        isNum(data.quantity) && data.quantity > 0 &&
-        isNum(data.sellingPrice) && data.sellingPrice >= 0 &&
-        isNum(data.totalAmount) && data.totalAmount >= 0 &&
-        data.orderStatus in ['Pending', 'Processing', 'Shipped', 'Delivered', 'Cancelled', 'Returned', 'RTO'] &&
-        data.paymentStatus in ['Pending', 'Paid', 'Settled', 'Refunded', 'COD'] &&
-        isOptStr(data, 'customerState', 80) &&
-        isOptNum(data, 'marketplaceFee') &&
-        isOptNum(data, 'shippingCharge') &&
-        isOptNum(data, 'packagingCost') &&
-        isOptNum(data, 'productCostSnapshot') &&
-        isOptNum(data, 'gstAmount') &&
-        isOptNum(data, 'tcsAmount') &&
-        isOptNum(data, 'tdsAmount') &&
-        (!('settlementStatus' in data) || data.settlementStatus in ['Unreconciled', 'Reconciled', 'Mismatch']) &&
-        isOptNum(data, 'settledAmount') &&
-        data.isDemo is bool &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidOrderItem(data) {
-      return data.keys().hasAll([
-          'ownerId', 'orderDocId', 'sku', 'productName',
-          'quantity', 'unitPrice', 'lineTotal', 'isDemo', 'createdAt'
-        ]) &&
-        data.keys().hasOnly([
-          'ownerId', 'orderDocId', 'productId', 'sku', 'productName',
-          'quantity', 'unitPrice', 'lineTotal', 'purchaseCost', 'isDemo', 'createdAt'
-        ]) &&
-        data.ownerId == request.auth.uid &&
-        isValidId(data.orderDocId) &&
-        isOptStr(data, 'productId', 128) &&
-        isStr(data.sku, 1, 80) &&
-        isStr(data.productName, 1, 200) &&
-        isNum(data.quantity) && data.quantity > 0 &&
-        isNum(data.unitPrice) && data.unitPrice >= 0 &&
-        isNum(data.lineTotal) && data.lineTotal >= 0 &&
-        isOptNum(data, 'purchaseCost') &&
-        data.isDemo is bool &&
-        data.createdAt is timestamp;
-    }
-
-    function isValidInventory(data) {
-      return data.keys().hasAll([
-          'ownerId', 'productId', 'productName', 'sku', 'amazonStock',
-          'flipkartStock', 'warehouseStock', 'reservedStock', 'damagedStock',
-          'totalPhysicalStock', 'availableStock', 'reorderLevel',
-          'isDemo', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'ownerId', 'productId', 'productName', 'sku', 'amazonStock',
-          'flipkartStock', 'warehouseStock', 'reservedStock', 'damagedStock',
-          'totalPhysicalStock', 'availableStock', 'reorderLevel',
-          'isDemo', 'createdAt', 'updatedAt'
-        ]) &&
-        data.ownerId == request.auth.uid &&
-        isValidId(data.productId) &&
-        isStr(data.productName, 1, 200) &&
-        isStr(data.sku, 1, 80) &&
-        isNum(data.amazonStock) && data.amazonStock >= 0 &&
-        isNum(data.flipkartStock) && data.flipkartStock >= 0 &&
-        isNum(data.warehouseStock) && data.warehouseStock >= 0 &&
-        isNum(data.reservedStock) && data.reservedStock >= 0 &&
+        isNum(data.currentStock) && data.currentStock >= 0 &&
         isNum(data.damagedStock) && data.damagedStock >= 0 &&
-        isNum(data.totalPhysicalStock) && data.totalPhysicalStock >= 0 &&
-        isNum(data.availableStock) && data.availableStock >= 0 &&
+        isNum(data.returnedStock) && data.returnedStock >= 0 &&
         isNum(data.reorderLevel) && data.reorderLevel >= 0 &&
-        data.isDemo is bool &&
+        data.marketplace in ['Amazon', 'Flipkart', 'Both'] &&
+        isStr(data.firmId, 1, 128) &&
+        isStr(data.sellerAccountId, 0, 128) &&
+        isOptStr(data, 'description', 500) &&
+        isRecordSource(data.source) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
     function isValidStockMovement(data) {
       return data.keys().hasAll([
-          'ownerId', 'productId', 'sku', 'productName', 'location',
-          'movementType', 'quantityDelta', 'isDemo', 'createdAt'
+          'ownerId', 'date', 'productId', 'productName', 'sku', 'firmId',
+          'sellerAccountId', 'movementType', 'quantityDelta', 'previousStock',
+          'newStock', 'reason', 'createdAt'
         ]) &&
         data.keys().hasOnly([
-          'ownerId', 'productId', 'sku', 'productName', 'location',
-          'movementType', 'quantityDelta', 'referenceId', 'notes', 'isDemo', 'createdAt'
+          'ownerId', 'date', 'productId', 'productName', 'sku', 'firmId',
+          'sellerAccountId', 'movementType', 'quantityDelta', 'previousStock',
+          'newStock', 'reason', 'referenceId', 'createdAt'
         ]) &&
         data.ownerId == request.auth.uid &&
+        isStr(data.date, 8, 32) &&
         isValidId(data.productId) &&
-        isStr(data.sku, 1, 80) &&
         isStr(data.productName, 1, 200) &&
-        data.location in ['Amazon', 'Flipkart', 'Warehouse', 'Reserved', 'Damaged'] &&
-        data.movementType in ['Add', 'Reduce', 'Edit', 'OrderImport', 'ReturnRestock', 'PurchaseImport'] &&
+        isStr(data.sku, 1, 80) &&
+        isStr(data.firmId, 0, 128) &&
+        isStr(data.sellerAccountId, 0, 128) &&
+        data.movementType in ['Stock In', 'Stock Out', 'Damaged', 'Returned', 'Order', 'Adjustment'] &&
         isNum(data.quantityDelta) &&
-        isOptStr(data, 'referenceId', 128) &&
-        isOptStr(data, 'notes', 400) &&
-        data.isDemo is bool &&
+        isNum(data.previousStock) && data.previousStock >= 0 &&
+        isNum(data.newStock) && data.newStock >= 0 &&
+        isStr(data.reason, 1, 300) &&
+        isOptStr(data, 'referenceId', 120) &&
         data.createdAt is timestamp;
     }
 
-    function isValidReturnRecord(data) {
+    function isValidOrder(data) {
       return data.keys().hasAll([
-          'ownerId', 'returnId', 'originalOrderId', 'marketplace', 'returnType',
-          'productName', 'sku', 'quantity', 'returnDate', 'returnReason',
-          'returnStatus', 'refundAmount', 'productCondition', 'isDemo', 'createdAt', 'updatedAt'
+          'ownerId', 'orderDate', 'orderId', 'marketplace', 'firmId', 'firmName',
+          'sellerAccountId', 'sellerAccountName', 'productName', 'sku', 'quantity',
+          'sellingPrice', 'totalAmount', 'productPurchaseCost', 'shippingCharge',
+          'marketplaceCommission', 'otherPlatformFees', 'orderStatus',
+          'paymentStatus', 'source', 'statusHistory', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'ownerId', 'returnId', 'originalOrderId', 'marketplace', 'returnType',
-          'productId', 'productName', 'sku', 'quantity', 'returnDate', 'returnReason',
-          'returnStatus', 'refundAmount', 'returnLoss', 'productCondition',
-          'imageUrl', 'isDemo', 'createdAt', 'updatedAt'
+          'ownerId', 'orderDate', 'orderId', 'marketplace', 'firmId', 'firmName',
+          'sellerAccountId', 'sellerAccountName', 'productId', 'productName', 'sku',
+          'quantity', 'sellingPrice', 'totalAmount', 'productPurchaseCost',
+          'shippingCharge', 'marketplaceCommission', 'otherPlatformFees',
+          'orderStatus', 'paymentStatus', 'remarks', 'source', 'statusHistory',
+          'createdAt', 'updatedAt'
         ]) &&
         data.ownerId == request.auth.uid &&
-        isStr(data.returnId, 1, 80) &&
-        isStr(data.originalOrderId, 1, 80) &&
+        isStr(data.orderDate, 8, 32) &&
+        isStr(data.orderId, 1, 80) &&
         isMarketplace(data.marketplace) &&
-        data.returnType in ['Customer Return', 'RTO'] &&
+        isStr(data.firmId, 1, 128) &&
+        isStr(data.firmName, 1, 120) &&
+        isStr(data.sellerAccountId, 1, 128) &&
+        isStr(data.sellerAccountName, 1, 120) &&
         isOptStr(data, 'productId', 128) &&
         isStr(data.productName, 1, 200) &&
         isStr(data.sku, 1, 80) &&
         isNum(data.quantity) && data.quantity > 0 &&
+        isNum(data.sellingPrice) && data.sellingPrice >= 0 &&
+        isNum(data.totalAmount) && data.totalAmount >= 0 &&
+        isNum(data.productPurchaseCost) && data.productPurchaseCost >= 0 &&
+        isNum(data.shippingCharge) && data.shippingCharge >= 0 &&
+        isNum(data.marketplaceCommission) && data.marketplaceCommission >= 0 &&
+        isNum(data.otherPlatformFees) && data.otherPlatformFees >= 0 &&
+        data.orderStatus in ['New', 'Confirmed', 'Packed', 'Shipped', 'Delivered', 'Cancelled', 'Customer Returned', 'RTO'] &&
+        data.paymentStatus in ['Pending', 'Paid', 'COD', 'Settled', 'Refunded'] &&
+        isOptStr(data, 'remarks', 400) &&
+        isRecordSource(data.source) &&
+        data.statusHistory is list &&
+        data.statusHistory.size() >= 1 &&
+        data.statusHistory.size() <= 30 &&
+        data.statusHistory[0] is map &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReturnRecord(data) {
+      return data.keys().hasAll([
+          'ownerId', 'orderId', 'returnDate', 'productName', 'sku', 'marketplace',
+          'firmId', 'firmName', 'sellerAccountId', 'sellerAccountName', 'returnType',
+          'returnReason', 'productCondition', 'refundAmount', 'returnedQuantity',
+          'inventoryDisposition', 'returnShippingCharges', 'damagedLoss',
+          'source', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'orderId', 'returnDate', 'productId', 'productName', 'sku',
+          'marketplace', 'firmId', 'firmName', 'sellerAccountId', 'sellerAccountName',
+          'returnType', 'returnReason', 'productCondition', 'refundAmount',
+          'returnedQuantity', 'inventoryDisposition', 'returnShippingCharges',
+          'damagedLoss', 'remarks', 'source', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId == request.auth.uid &&
+        isStr(data.orderId, 1, 80) &&
         isStr(data.returnDate, 8, 32) &&
+        isOptStr(data, 'productId', 128) &&
+        isStr(data.productName, 1, 200) &&
+        isStr(data.sku, 1, 80) &&
+        isMarketplace(data.marketplace) &&
+        isStr(data.firmId, 1, 128) &&
+        isStr(data.firmName, 1, 120) &&
+        isStr(data.sellerAccountId, 1, 128) &&
+        isStr(data.sellerAccountName, 1, 120) &&
+        data.returnType in ['Customer Return', 'RTO'] &&
         isStr(data.returnReason, 1, 240) &&
-        data.returnStatus in ['Requested', 'In Transit', 'Received', 'Refunded', 'Claim Raised', 'Closed'] &&
-        isNum(data.refundAmount) && data.refundAmount >= 0 &&
-        isOptNum(data, 'returnLoss') &&
         data.productCondition in ['Sellable', 'Damaged', 'Missing Parts', 'Unopened', 'Pending Inspection'] &&
-        isOptStr(data, 'imageUrl', 1000) &&
-        data.isDemo is bool &&
+        isNum(data.refundAmount) && data.refundAmount >= 0 &&
+        isNum(data.returnedQuantity) && data.returnedQuantity > 0 &&
+        data.inventoryDisposition in ['Restocked', 'Damaged', 'Pending'] &&
+        isNum(data.returnShippingCharges) && data.returnShippingCharges >= 0 &&
+        isNum(data.damagedLoss) && data.damagedLoss >= 0 &&
+        isOptStr(data, 'remarks', 400) &&
+        isRecordSource(data.source) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
     function isValidExpense(data) {
       return data.keys().hasAll([
-          'ownerId', 'expenseDate', 'name', 'category', 'amount',
-          'marketplace', 'paymentMethod', 'isInventoryPurchase', 'isDemo', 'createdAt', 'updatedAt'
+          'ownerId', 'expenseDate', 'firmId', 'firmName', 'category',
+          'description', 'amount', 'paymentMethod', 'source', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'ownerId', 'expenseDate', 'name', 'category', 'amount',
-          'marketplace', 'paymentMethod', 'notes', 'invoiceUrl', 'invoiceName',
-          'isInventoryPurchase', 'isDemo', 'createdAt', 'updatedAt'
+          'ownerId', 'expenseDate', 'firmId', 'firmName', 'sellerAccountId',
+          'sellerAccountName', 'category', 'description', 'amount',
+          'paymentMethod', 'invoiceNumber', 'notes', 'source', 'createdAt', 'updatedAt'
         ]) &&
         data.ownerId == request.auth.uid &&
         isStr(data.expenseDate, 8, 32) &&
-        isStr(data.name, 1, 200) &&
-        data.category in ['Product Purchase', 'Packaging', 'Shipping', 'Advertising', 'Labour', 'Software', 'Other Expenses'] &&
+        isStr(data.firmId, 1, 128) &&
+        isStr(data.firmName, 1, 120) &&
+        isOptStr(data, 'sellerAccountId', 128) &&
+        isOptStr(data, 'sellerAccountName', 120) &&
+        data.category in [
+          'Product Purchase', 'Packaging Material', 'Shipping', 'Advertising',
+          'Salary', 'Electricity', 'Rent', 'Internet', 'Office Expenses', 'Other Expenses'
+        ] &&
+        isStr(data.description, 1, 240) &&
         isNum(data.amount) && data.amount >= 0 &&
-        data.marketplace in ['Amazon', 'Flipkart', 'General'] &&
         isStr(data.paymentMethod, 1, 60) &&
-        isOptStr(data, 'notes', 500) &&
-        isOptStr(data, 'invoiceUrl', 1000) &&
-        isOptStr(data, 'invoiceName', 200) &&
-        data.isInventoryPurchase is bool &&
-        data.isDemo is bool &&
+        isOptStr(data, 'invoiceNumber', 80) &&
+        isOptStr(data, 'notes', 400) &&
+        isRecordSource(data.source) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
     function isValidSettlement(data) {
       return data.keys().hasAll([
-          'ownerId', 'settlementId', 'marketplace', 'periodStart', 'periodEnd',
-          'grossSales', 'netPayout', 'status', 'isDemo', 'createdAt', 'updatedAt'
+          'ownerId', 'settlementDate', 'marketplace', 'firmId', 'firmName',
+          'sellerAccountId', 'sellerAccountName', 'settlementId', 'grossOrderAmount',
+          'refunds', 'commission', 'shippingCharges', 'closingFees',
+          'otherMarketplaceCharges', 'adjustments', 'tdsTcs', 'netSettlement',
+          'actualBankCredit', 'difference', 'source', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'ownerId', 'settlementId', 'marketplace', 'periodStart', 'periodEnd',
-          'grossSales', 'marketplaceFees', 'shippingFees', 'refunds',
-          'tcs', 'tds', 'netPayout', 'status', 'isDemo', 'createdAt', 'updatedAt'
+          'ownerId', 'settlementDate', 'marketplace', 'firmId', 'firmName',
+          'sellerAccountId', 'sellerAccountName', 'settlementId', 'grossOrderAmount',
+          'refunds', 'commission', 'shippingCharges', 'closingFees',
+          'otherMarketplaceCharges', 'adjustments', 'tdsTcs', 'netSettlement',
+          'actualBankCredit', 'difference', 'paymentReference', 'remarks',
+          'source', 'createdAt', 'updatedAt'
         ]) &&
         data.ownerId == request.auth.uid &&
+        isStr(data.settlementDate, 8, 32) &&
+        isMarketplace(data.marketplace) &&
+        isStr(data.firmId, 1, 128) &&
+        isStr(data.firmName, 1, 120) &&
+        isStr(data.sellerAccountId, 1, 128) &&
+        isStr(data.sellerAccountName, 1, 120) &&
         isStr(data.settlementId, 1, 80) &&
-        isMarketplace(data.marketplace) &&
-        isStr(data.periodStart, 8, 32) &&
-        isStr(data.periodEnd, 8, 32) &&
-        isNum(data.grossSales) &&
-        isOptNum(data, 'marketplaceFees') &&
-        isOptNum(data, 'shippingFees') &&
-        isOptNum(data, 'refunds') &&
-        isOptNum(data, 'tcs') &&
-        isOptNum(data, 'tds') &&
-        isNum(data.netPayout) &&
-        data.status in ['Pending', 'Reconciled', 'Mismatch'] &&
-        data.isDemo is bool &&
+        isNum(data.grossOrderAmount) &&
+        isNum(data.refunds) &&
+        isNum(data.commission) &&
+        isNum(data.shippingCharges) &&
+        isNum(data.closingFees) &&
+        isNum(data.otherMarketplaceCharges) &&
+        isNum(data.adjustments) &&
+        isNum(data.tdsTcs) &&
+        isNum(data.netSettlement) &&
+        isNum(data.actualBankCredit) &&
+        isNum(data.difference) &&
+        isOptStr(data, 'paymentReference', 100) &&
+        isOptStr(data, 'remarks', 400) &&
+        isRecordSource(data.source) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
-    function isValidFeeTransaction(data) {
+    function isValidAccountingAdjustment(data) {
       return data.keys().hasAll([
-          'ownerId', 'orderDocId', 'marketplace', 'feeType', 'amount', 'transactionDate', 'isDemo', 'createdAt'
+          'ownerId', 'date', 'firmId', 'type', 'category', 'amount', 'reason', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'ownerId', 'orderDocId', 'marketplace', 'feeType', 'amount', 'gstOnFee', 'transactionDate', 'isDemo', 'createdAt'
+          'ownerId', 'date', 'firmId', 'sellerAccountId', 'type', 'category',
+          'amount', 'reason', 'notes', 'createdAt', 'updatedAt'
         ]) &&
         data.ownerId == request.auth.uid &&
-        isValidId(data.orderDocId) &&
-        isMarketplace(data.marketplace) &&
-        isStr(data.feeType, 1, 80) &&
-        isNum(data.amount) &&
-        isOptNum(data, 'gstOnFee') &&
-        isStr(data.transactionDate, 8, 32) &&
-        data.isDemo is bool &&
-        data.createdAt is timestamp;
-    }
-
-    function isValidCostComponent(data) {
-      return data.keys().hasAll([
-          'ownerId', 'productId', 'sku', 'purchaseCost', 'packagingCost', 'isDemo', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'ownerId', 'productId', 'sku', 'purchaseCost', 'packagingCost',
-          'defaultAmazonFeePct', 'defaultFlipkartFeePct', 'defaultShippingCost',
-          'effectiveFrom', 'isDemo', 'createdAt', 'updatedAt'
-        ]) &&
-        data.ownerId == request.auth.uid &&
-        isValidId(data.productId) &&
-        isStr(data.sku, 1, 80) &&
-        isNum(data.purchaseCost) && data.purchaseCost >= 0 &&
-        isNum(data.packagingCost) && data.packagingCost >= 0 &&
-        isOptNum(data, 'defaultAmazonFeePct') &&
-        isOptNum(data, 'defaultFlipkartFeePct') &&
-        isOptNum(data, 'defaultShippingCost') &&
-        isOptStr(data, 'effectiveFrom', 32) &&
-        data.isDemo is bool &&
+        isStr(data.date, 8, 32) &&
+        isStr(data.firmId, 1, 128) &&
+        isOptStr(data, 'sellerAccountId', 128) &&
+        data.type in ['Addition', 'Deduction'] &&
+        isStr(data.category, 1, 80) &&
+        isNum(data.amount) && data.amount >= 0 &&
+        isStr(data.reason, 1, 240) &&
+        isOptStr(data, 'notes', 400) &&
         data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidNotification(data) {
-      return data.keys().hasAll([
-          'ownerId', 'type', 'severity', 'title', 'message', 'read', 'isDemo', 'createdAt'
-        ]) &&
-        data.keys().hasOnly([
-          'ownerId', 'type', 'severity', 'title', 'message', 'read', 'relatedId', 'isDemo', 'createdAt'
-        ]) &&
-        data.ownerId == request.auth.uid &&
-        data.type in ['Low Stock', 'Out of Stock', 'New Order', 'Return Request', 'RTO Order', 'Failed Sync', 'Marketplace Disconnected', 'Settlement Mismatch'] &&
-        data.severity in ['info', 'warning', 'error'] &&
-        isStr(data.title, 1, 160) &&
-        isStr(data.message, 1, 400) &&
-        data.read is bool &&
-        isOptStr(data, 'relatedId', 128) &&
-        data.isDemo is bool &&
-        data.createdAt is timestamp;
-    }
-
-    function isValidIntegration(data) {
-      return data.keys().hasAll([
-          'ownerId', 'marketplace', 'status', 'pendingJobs', 'failedJobs',
-          'syncIntervalMinutes', 'autoSyncEnabled', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'ownerId', 'marketplace', 'status', 'sellerId', 'lastSuccessfulSync',
-          'nextScheduledSync', 'pendingJobs', 'failedJobs', 'syncIntervalMinutes',
-          'autoSyncEnabled', 'lastError', 'createdAt', 'updatedAt'
-        ]) &&
-        data.ownerId == request.auth.uid &&
-        isMarketplace(data.marketplace) &&
-        data.status in ['Connected', 'Disconnected', 'Authentication Required', 'Sync Failed'] &&
-        isOptStr(data, 'sellerId', 100) &&
-        isOptStr(data, 'lastSuccessfulSync', 64) &&
-        isOptStr(data, 'nextScheduledSync', 64) &&
-        isNum(data.pendingJobs) && data.pendingJobs >= 0 &&
-        isNum(data.failedJobs) && data.failedJobs >= 0 &&
-        isNum(data.syncIntervalMinutes) && data.syncIntervalMinutes >= 5 &&
-        data.autoSyncEnabled is bool &&
-        isOptStr(data, 'lastError', 400) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidSyncJob(data) {
-      return data.keys().hasAll([
-          'ownerId', 'marketplace', 'jobType', 'status', 'recordsProcessed', 'recordsSkipped', 'createdAt'
-        ]) &&
-        data.keys().hasOnly([
-          'ownerId', 'marketplace', 'jobType', 'status', 'recordsProcessed', 'recordsSkipped', 'errorMessage', 'createdAt'
-        ]) &&
-        data.ownerId == request.auth.uid &&
-        isMarketplace(data.marketplace) &&
-        data.jobType in ['Orders', 'Inventory', 'Returns', 'Settlements', 'Listings', 'CSVImport'] &&
-        data.status in ['Pending', 'Running', 'Completed', 'Failed'] &&
-        isNum(data.recordsProcessed) && data.recordsProcessed >= 0 &&
-        isNum(data.recordsSkipped) && data.recordsSkipped >= 0 &&
-        isOptStr(data, 'errorMessage', 400) &&
-        data.createdAt is timestamp;
-    }
-
-    function isValidSyncLog(data) {
-      return data.keys().hasAll(['ownerId', 'marketplace', 'level', 'message', 'createdAt']) &&
-        data.keys().hasOnly(['ownerId', 'marketplace', 'level', 'message', 'details', 'createdAt']) &&
-        data.ownerId == request.auth.uid &&
-        data.marketplace in ['Amazon', 'Flipkart', 'System'] &&
-        data.level in ['info', 'warning', 'error'] &&
-        isStr(data.message, 1, 300) &&
-        isOptStr(data, 'details', 600) &&
-        data.createdAt is timestamp;
-    }
-
-    function isValidMonthlySummary(data) {
-      return data.keys().hasAll([
-          'ownerId', 'yearMonth', 'marketplace', 'totalOrders', 'totalSales',
-          'estimatedProfit', 'reconciledProfit', 'isDemo', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'ownerId', 'yearMonth', 'marketplace', 'totalOrders', 'totalSales',
-          'deliveredOrders', 'pendingOrders', 'cancelledOrders', 'totalReturns',
-          'rtoOrders', 'totalUnitsSold', 'totalProductCost', 'marketplaceFees',
-          'shippingCharges', 'advertisingCost', 'otherExpenses',
-          'estimatedProfit', 'reconciledProfit', 'isDemo', 'updatedAt'
-        ]) &&
-        data.ownerId == request.auth.uid &&
-        isStr(data.yearMonth, 7, 10) &&
-        data.marketplace in ['Amazon', 'Flipkart', 'Combined'] &&
-        isNum(data.totalOrders) &&
-        isNum(data.totalSales) &&
-        isOptNum(data, 'deliveredOrders') &&
-        isOptNum(data, 'pendingOrders') &&
-        isOptNum(data, 'cancelledOrders') &&
-        isOptNum(data, 'totalReturns') &&
-        isOptNum(data, 'rtoOrders') &&
-        isOptNum(data, 'totalUnitsSold') &&
-        isOptNum(data, 'totalProductCost') &&
-        isOptNum(data, 'marketplaceFees') &&
-        isOptNum(data, 'shippingCharges') &&
-        isOptNum(data, 'advertisingCost') &&
-        isOptNum(data, 'otherExpenses') &&
-        isNum(data.estimatedProfit) &&
-        isNum(data.reconciledProfit) &&
-        data.isDemo is bool &&
         data.updatedAt is timestamp;
     }
 
     function isValidAppSettings(data) {
       return data.keys().hasAll([
-          'ownerId', 'businessName', 'currency', 'dateFormat',
-          'defaultDashboardView', 'inventorySafetyBuffer',
-          'defaultAmazonFeePct', 'defaultFlipkartFeePct',
-          'defaultPackagingCost', 'defaultShippingCost', 'updatedAt'
+          'ownerId', 'businessName', 'currency', 'dateFormat', 'timezone',
+          'defaultAmazonCommissionPct', 'defaultFlipkartCommissionPct',
+          'defaultShippingCharge', 'defaultOtherPlatformFee',
+          'lowStockDefaultThreshold', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'ownerId', 'businessName', 'businessLogoUrl', 'adminName', 'adminEmail',
-          'currency', 'dateFormat', 'defaultDashboardView', 'inventorySafetyBuffer',
-          'defaultAmazonFeePct', 'defaultFlipkartFeePct', 'defaultPackagingCost',
-          'defaultShippingCost', 'defaultReturnLossRate', 'gstRateDefault',
-          'tcsRateDefault', 'tdsRateDefault', 'updatedAt'
+          'ownerId', 'businessName', 'adminName', 'adminEmail', 'currency',
+          'dateFormat', 'timezone', 'defaultAmazonCommissionPct',
+          'defaultFlipkartCommissionPct', 'defaultShippingCharge',
+          'defaultOtherPlatformFee', 'lowStockDefaultThreshold', 'updatedAt'
         ]) &&
         data.ownerId == request.auth.uid &&
         isStr(data.businessName, 1, 160) &&
-        isOptStr(data, 'businessLogoUrl', 1000) &&
         isOptStr(data, 'adminName', 120) &&
         isOptStr(data, 'adminEmail', 254) &&
         isStr(data.currency, 1, 10) &&
         isStr(data.dateFormat, 1, 30) &&
-        data.defaultDashboardView in ['Combined', 'Amazon', 'Flipkart'] &&
-        isNum(data.inventorySafetyBuffer) && data.inventorySafetyBuffer >= 0 &&
-        isNum(data.defaultAmazonFeePct) && data.defaultAmazonFeePct >= 0 && data.defaultAmazonFeePct <= 100 &&
-        isNum(data.defaultFlipkartFeePct) && data.defaultFlipkartFeePct >= 0 && data.defaultFlipkartFeePct <= 100 &&
-        isNum(data.defaultPackagingCost) && data.defaultPackagingCost >= 0 &&
-        isNum(data.defaultShippingCost) && data.defaultShippingCost >= 0 &&
-        isOptNum(data, 'defaultReturnLossRate') &&
-        isOptNum(data, 'gstRateDefault') &&
-        isOptNum(data, 'tcsRateDefault') &&
-        isOptNum(data, 'tdsRateDefault') &&
+        isStr(data.timezone, 1, 40) &&
+        isNum(data.defaultAmazonCommissionPct) && data.defaultAmazonCommissionPct >= 0 && data.defaultAmazonCommissionPct <= 100 &&
+        isNum(data.defaultFlipkartCommissionPct) && data.defaultFlipkartCommissionPct >= 0 && data.defaultFlipkartCommissionPct <= 100 &&
+        isNum(data.defaultShippingCharge) && data.defaultShippingCharge >= 0 &&
+        isNum(data.defaultOtherPlatformFee) && data.defaultOtherPlatformFee >= 0 &&
+        isNum(data.lowStockDefaultThreshold) && data.lowStockDefaultThreshold >= 0 &&
         data.updatedAt is timestamp;
     }
 
@@ -564,6 +441,46 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    match /firms/{firmId} {
+      allow get: if isVerifiedUser() && isValidId(firmId) && isOwnerOrNotFound() && isAdmin();
+      allow list: if isOwnerResource();
+      allow create: if isVerifiedUser() && isValidId(firmId) &&
+        isValidFirm(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerifiedUser() && isValidId(firmId) &&
+        isValidFirm(incoming()) &&
+        isImmutableOwnerAndCreated() &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'code', 'gstin', 'pan', 'state', 'address',
+          'contactEmail', 'contactPhone', 'notes', 'isActive', 'updatedAt'
+        ]) &&
+        isOwnerResource() && isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(firmId) && isOwnerResource() && isAdmin();
+    }
+
+    match /sellerAccounts/{accountId} {
+      allow get: if isVerifiedUser() && isValidId(accountId) && isOwnerOrNotFound() && isAdmin();
+      allow list: if isOwnerResource();
+      allow create: if isVerifiedUser() && isValidId(accountId) &&
+        isValidSellerAccount(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerifiedUser() && isValidId(accountId) &&
+        isValidSellerAccount(incoming()) &&
+        isImmutableOwnerAndCreated() &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'firmId', 'marketplace', 'accountName', 'sellerId', 'bankAccountLabel',
+          'defaultCommissionPct', 'defaultShippingCharge', 'isActive', 'notes', 'updatedAt'
+        ]) &&
+        isOwnerResource() && isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(accountId) && isOwnerResource() && isAdmin();
+    }
+
     match /products/{productId} {
       allow get: if isVerifiedUser() && isValidId(productId) && isOwnerOrNotFound() && isAdmin();
       allow list: if isOwnerResource();
@@ -577,31 +494,24 @@ service cloud.firestore {
         isImmutableOwnerAndCreated() &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'sku', 'asin', 'fsn', 'category', 'purchasePrice', 'mrp',
-          'amazonPrice', 'flipkartPrice', 'gstRate', 'openingStock',
-          'reorderLevel', 'imageUrl', 'updatedAt'
+          'name', 'sku', 'category', 'purchasePrice', 'sellingPrice',
+          'openingStock', 'currentStock', 'damagedStock', 'returnedStock',
+          'reorderLevel', 'marketplace', 'firmId', 'sellerAccountId',
+          'description', 'updatedAt'
         ]) &&
         isOwnerResource() && isAdmin();
       allow delete: if isVerifiedUser() && isValidId(productId) && isOwnerResource() && isAdmin();
     }
 
-    match /marketplaceListings/{listingId} {
-      allow get: if isVerifiedUser() && isValidId(listingId) && isOwnerOrNotFound() && isAdmin();
+    match /stockMovements/{movementId} {
+      allow get: if isVerifiedUser() && isValidId(movementId) && isOwnerOrNotFound() && isAdmin();
       allow list: if isOwnerResource();
-      allow create: if isVerifiedUser() && isValidId(listingId) &&
-        isValidMarketplaceListing(incoming()) &&
+      allow create: if isVerifiedUser() && isValidId(movementId) &&
+        isValidStockMovement(incoming()) &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        isAdmin() &&
-        existsAfter(/databases/$(database)/documents/products/$(incoming().productId));
-      allow update: if isVerifiedUser() && isValidId(listingId) &&
-        isValidMarketplaceListing(incoming()) &&
-        isImmutableOwnerAndCreated() &&
-        incoming().productId == existing().productId &&
-        incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'externalId', 'listingTitle', 'sellingPrice', 'status', 'updatedAt']) &&
-        isOwnerResource() && isAdmin();
-      allow delete: if isVerifiedUser() && isValidId(listingId) && isOwnerResource() && isAdmin();
+        isAdmin();
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(movementId) && isOwnerResource() && isAdmin();
     }
 
     match /orders/{orderId} {
@@ -618,61 +528,15 @@ service cloud.firestore {
         incoming().orderId == existing().orderId &&
         incoming().marketplace == existing().marketplace &&
         incoming().updatedAt == request.time &&
-        (existing().orderStatus != 'Cancelled' || isAdmin()) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'orderDate', 'productId', 'productName', 'sku', 'quantity',
-          'sellingPrice', 'totalAmount', 'orderStatus', 'paymentStatus',
-          'customerState', 'marketplaceFee', 'shippingCharge', 'packagingCost',
-          'productCostSnapshot', 'gstAmount', 'tcsAmount', 'tdsAmount',
-          'settlementStatus', 'settledAmount', 'updatedAt'
+          'orderDate', 'firmId', 'firmName', 'sellerAccountId', 'sellerAccountName',
+          'productId', 'productName', 'sku', 'quantity', 'sellingPrice', 'totalAmount',
+          'productPurchaseCost', 'shippingCharge', 'marketplaceCommission',
+          'otherPlatformFees', 'orderStatus', 'paymentStatus', 'remarks',
+          'statusHistory', 'updatedAt'
         ]) &&
         isOwnerResource() && isAdmin();
       allow delete: if isVerifiedUser() && isValidId(orderId) && isOwnerResource() && isAdmin();
-    }
-
-    match /orderItems/{itemId} {
-      allow get: if isVerifiedUser() && isValidId(itemId) && isOwnerOrNotFound() && isAdmin();
-      allow list: if isOwnerResource();
-      allow create: if isVerifiedUser() && isValidId(itemId) &&
-        isValidOrderItem(incoming()) &&
-        incoming().createdAt == request.time &&
-        isAdmin() &&
-        existsAfter(/databases/$(database)/documents/orders/$(incoming().orderDocId));
-      allow update: if false;
-      allow delete: if isVerifiedUser() && isValidId(itemId) && isOwnerResource() && isAdmin();
-    }
-
-    match /inventory/{inventoryId} {
-      allow get: if isVerifiedUser() && isValidId(inventoryId) && isOwnerOrNotFound() && isAdmin();
-      allow list: if isOwnerResource();
-      allow create: if isVerifiedUser() && isValidId(inventoryId) &&
-        isValidInventory(incoming()) &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        isAdmin();
-      allow update: if isVerifiedUser() && isValidId(inventoryId) &&
-        isValidInventory(incoming()) &&
-        isImmutableOwnerAndCreated() &&
-        incoming().productId == existing().productId &&
-        incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'productName', 'sku', 'amazonStock', 'flipkartStock', 'warehouseStock',
-          'reservedStock', 'damagedStock', 'totalPhysicalStock', 'availableStock',
-          'reorderLevel', 'updatedAt'
-        ]) &&
-        isOwnerResource() && isAdmin();
-      allow delete: if isVerifiedUser() && isValidId(inventoryId) && isOwnerResource() && isAdmin();
-    }
-
-    match /stockMovements/{movementId} {
-      allow get: if isVerifiedUser() && isValidId(movementId) && isOwnerOrNotFound() && isAdmin();
-      allow list: if isOwnerResource();
-      allow create: if isVerifiedUser() && isValidId(movementId) &&
-        isValidStockMovement(incoming()) &&
-        incoming().createdAt == request.time &&
-        isAdmin();
-      allow update: if false;
-      allow delete: if isVerifiedUser() && isValidId(movementId) && isOwnerResource() && isAdmin();
     }
 
     match /returns/{returnId} {
@@ -686,14 +550,13 @@ service cloud.firestore {
       allow update: if isVerifiedUser() && isValidId(returnId) &&
         isValidReturnRecord(incoming()) &&
         isImmutableOwnerAndCreated() &&
-        incoming().returnId == existing().returnId &&
+        incoming().orderId == existing().orderId &&
         incoming().updatedAt == request.time &&
-        (existing().returnStatus != 'Closed' || isAdmin()) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'originalOrderId', 'marketplace', 'returnType', 'productId',
-          'productName', 'sku', 'quantity', 'returnDate', 'returnReason',
-          'returnStatus', 'refundAmount', 'returnLoss', 'productCondition',
-          'imageUrl', 'updatedAt'
+          'returnDate', 'productId', 'productName', 'sku', 'returnType',
+          'returnReason', 'productCondition', 'refundAmount', 'returnedQuantity',
+          'inventoryDisposition', 'returnShippingCharges', 'damagedLoss',
+          'remarks', 'updatedAt'
         ]) &&
         isOwnerResource() && isAdmin();
       allow delete: if isVerifiedUser() && isValidId(returnId) && isOwnerResource() && isAdmin();
@@ -712,9 +575,9 @@ service cloud.firestore {
         isImmutableOwnerAndCreated() &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'expenseDate', 'name', 'category', 'amount', 'marketplace',
-          'paymentMethod', 'notes', 'invoiceUrl', 'invoiceName',
-          'isInventoryPurchase', 'updatedAt'
+          'expenseDate', 'firmId', 'firmName', 'sellerAccountId', 'sellerAccountName',
+          'category', 'description', 'amount', 'paymentMethod', 'invoiceNumber',
+          'notes', 'updatedAt'
         ]) &&
         isOwnerResource() && isAdmin();
       allow delete: if isVerifiedUser() && isValidId(expenseId) && isOwnerResource() && isAdmin();
@@ -732,133 +595,36 @@ service cloud.firestore {
         isValidSettlement(incoming()) &&
         isImmutableOwnerAndCreated() &&
         incoming().settlementId == existing().settlementId &&
+        incoming().marketplace == existing().marketplace &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'periodStart', 'periodEnd', 'grossSales', 'marketplaceFees',
-          'shippingFees', 'refunds', 'tcs', 'tds', 'netPayout', 'status', 'updatedAt'
+          'settlementDate', 'firmId', 'firmName', 'sellerAccountId', 'sellerAccountName',
+          'grossOrderAmount', 'refunds', 'commission', 'shippingCharges', 'closingFees',
+          'otherMarketplaceCharges', 'adjustments', 'tdsTcs', 'netSettlement',
+          'actualBankCredit', 'difference', 'paymentReference', 'remarks', 'updatedAt'
         ]) &&
         isOwnerResource() && isAdmin();
       allow delete: if isVerifiedUser() && isValidId(settlementId) && isOwnerResource() && isAdmin();
     }
 
-    match /feeTransactions/{feeId} {
-      allow get: if isVerifiedUser() && isValidId(feeId) && isOwnerOrNotFound() && isAdmin();
+    match /accountingAdjustments/{adjustmentId} {
+      allow get: if isVerifiedUser() && isValidId(adjustmentId) && isOwnerOrNotFound() && isAdmin();
       allow list: if isOwnerResource();
-      allow create: if isVerifiedUser() && isValidId(feeId) &&
-        isValidFeeTransaction(incoming()) &&
-        incoming().createdAt == request.time &&
-        isAdmin();
-      allow update: if false;
-      allow delete: if isVerifiedUser() && isValidId(feeId) && isOwnerResource() && isAdmin();
-    }
-
-    match /costComponents/{costId} {
-      allow get: if isVerifiedUser() && isValidId(costId) && isOwnerOrNotFound() && isAdmin();
-      allow list: if isOwnerResource();
-      allow create: if isVerifiedUser() && isValidId(costId) &&
-        isValidCostComponent(incoming()) &&
+      allow create: if isVerifiedUser() && isValidId(adjustmentId) &&
+        isValidAccountingAdjustment(incoming()) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         isAdmin();
-      allow update: if isVerifiedUser() && isValidId(costId) &&
-        isValidCostComponent(incoming()) &&
+      allow update: if isVerifiedUser() && isValidId(adjustmentId) &&
+        isValidAccountingAdjustment(incoming()) &&
         isImmutableOwnerAndCreated() &&
-        incoming().productId == existing().productId &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'sku', 'purchaseCost', 'packagingCost', 'defaultAmazonFeePct',
-          'defaultFlipkartFeePct', 'defaultShippingCost', 'effectiveFrom', 'updatedAt'
+          'date', 'firmId', 'sellerAccountId', 'type', 'category',
+          'amount', 'reason', 'notes', 'updatedAt'
         ]) &&
         isOwnerResource() && isAdmin();
-      allow delete: if isVerifiedUser() && isValidId(costId) && isOwnerResource() && isAdmin();
-    }
-
-    match /notifications/{notificationId} {
-      allow get: if isVerifiedUser() && isValidId(notificationId) && isOwnerOrNotFound() && isAdmin();
-      allow list: if isOwnerResource();
-      allow create: if isVerifiedUser() && isValidId(notificationId) &&
-        isValidNotification(incoming()) &&
-        incoming().createdAt == request.time &&
-        isAdmin();
-      allow update: if isVerifiedUser() && isValidId(notificationId) &&
-        isValidNotification(incoming()) &&
-        isImmutableOwnerAndCreated() &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['read']) &&
-        isOwnerResource() && isAdmin();
-      allow delete: if isVerifiedUser() && isValidId(notificationId) && isOwnerResource() && isAdmin();
-    }
-
-    match /integrations/{integrationId} {
-      allow get: if isVerifiedUser() && isValidId(integrationId) && isOwnerOrNotFound() && isAdmin();
-      allow list: if isOwnerResource();
-      allow create: if isVerifiedUser() && isValidId(integrationId) &&
-        isValidIntegration(incoming()) &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        isAdmin();
-      allow update: if isVerifiedUser() && isValidId(integrationId) &&
-        isValidIntegration(incoming()) &&
-        isImmutableOwnerAndCreated() &&
-        incoming().marketplace == existing().marketplace &&
-        incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'status', 'sellerId', 'lastSuccessfulSync', 'nextScheduledSync',
-          'pendingJobs', 'failedJobs', 'syncIntervalMinutes', 'autoSyncEnabled',
-          'lastError', 'updatedAt'
-        ]) &&
-        isOwnerResource() && isAdmin();
-      allow delete: if isVerifiedUser() && isValidId(integrationId) && isOwnerResource() && isAdmin();
-    }
-
-    match /syncJobs/{jobId} {
-      allow get: if isVerifiedUser() && isValidId(jobId) && isOwnerOrNotFound() && isAdmin();
-      allow list: if isOwnerResource();
-      allow create: if isVerifiedUser() && isValidId(jobId) &&
-        isValidSyncJob(incoming()) &&
-        incoming().createdAt == request.time &&
-        isAdmin();
-      allow update: if isVerifiedUser() && isValidId(jobId) &&
-        isValidSyncJob(incoming()) &&
-        isImmutableOwnerAndCreated() &&
-        (existing().status != 'Completed' || isAdmin()) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'recordsProcessed', 'recordsSkipped', 'errorMessage']) &&
-        isOwnerResource() && isAdmin();
-      allow delete: if isVerifiedUser() && isValidId(jobId) && isOwnerResource() && isAdmin();
-    }
-
-    match /syncLogs/{logId} {
-      allow get: if isVerifiedUser() && isValidId(logId) && isOwnerOrNotFound() && isAdmin();
-      allow list: if isOwnerResource();
-      allow create: if isVerifiedUser() && isValidId(logId) &&
-        isValidSyncLog(incoming()) &&
-        incoming().createdAt == request.time &&
-        isAdmin();
-      allow update: if false;
-      allow delete: if isVerifiedUser() && isValidId(logId) && isOwnerResource() && isAdmin();
-    }
-
-    match /monthlySummaries/{summaryId} {
-      allow get: if isVerifiedUser() && isValidId(summaryId) && isOwnerOrNotFound() && isAdmin();
-      allow list: if isOwnerResource();
-      allow create: if isVerifiedUser() && isValidId(summaryId) &&
-        isValidMonthlySummary(incoming()) &&
-        incoming().updatedAt == request.time &&
-        isAdmin();
-      allow update: if isVerifiedUser() && isValidId(summaryId) &&
-        isValidMonthlySummary(incoming()) &&
-        incoming().ownerId == existing().ownerId &&
-        incoming().yearMonth == existing().yearMonth &&
-        incoming().marketplace == existing().marketplace &&
-        incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'totalOrders', 'totalSales', 'deliveredOrders', 'pendingOrders',
-          'cancelledOrders', 'totalReturns', 'rtoOrders', 'totalUnitsSold',
-          'totalProductCost', 'marketplaceFees', 'shippingCharges',
-          'advertisingCost', 'otherExpenses', 'estimatedProfit', 'reconciledProfit',
-          'updatedAt'
-        ]) &&
-        isOwnerResource() && isAdmin();
-      allow delete: if isVerifiedUser() && isValidId(summaryId) && isOwnerResource() && isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(adjustmentId) && isOwnerResource() && isAdmin();
     }
 
     match /appSettings/{settingId} {
@@ -873,11 +639,10 @@ service cloud.firestore {
         incoming().ownerId == existing().ownerId &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'businessName', 'businessLogoUrl', 'adminName', 'adminEmail',
-          'currency', 'dateFormat', 'defaultDashboardView', 'inventorySafetyBuffer',
-          'defaultAmazonFeePct', 'defaultFlipkartFeePct', 'defaultPackagingCost',
-          'defaultShippingCost', 'defaultReturnLossRate', 'gstRateDefault',
-          'tcsRateDefault', 'tdsRateDefault', 'updatedAt'
+          'businessName', 'adminName', 'adminEmail', 'currency', 'dateFormat',
+          'timezone', 'defaultAmazonCommissionPct', 'defaultFlipkartCommissionPct',
+          'defaultShippingCharge', 'defaultOtherPlatformFee',
+          'lowStockDefaultThreshold', 'updatedAt'
         ]) &&
         isOwnerResource() && isAdmin();
       allow delete: if isVerifiedUser() && isValidId(settingId) && isOwnerResource() && isAdmin();

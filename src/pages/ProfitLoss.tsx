@@ -1,555 +1,696 @@
 import React, { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { AlertTriangle, Plus, Trash2 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
-import { useSellerData } from '../context/SellerDataContext';
-import type { Marketplace, SettlementRecord, SettlementStatus } from '../types/models';
-import { formatDisplayDate, formatINR, toISODate } from '../utils/formatters';
-import { calculateProfitBreakdown } from '../utils/profitEngine';
-import { createSettlement, deleteSettlement } from '../services/firestoreServices';
+import { Download, Edit2, Plus, Trash2 } from 'lucide-react';
+import { useBusinessData } from '../context/BusinessDataContext';
+import {
+  createAccountingAdjustment,
+  deleteAccountingAdjustment,
+  updateAccountingAdjustment,
+} from '../services/dataStore';
+import type { AccountingAdjustment } from '../types/models';
+import { calculateProfitLoss } from '../utils/accountingEngine';
+import {
+  formatDisplayDate,
+  formatINR,
+  formatPercent,
+  getTodayIST,
+  round2,
+} from '../utils/formatters';
+import { exportTableToPDF, exportToExcel } from '../utils/exportUtils';
 import { Modal } from '../components/common/Modal';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 
 export function ProfitLoss() {
-  const { user } = useAuth();
   const {
+    dataCtx,
+    firms,
+    sellerAccounts,
+    products,
     filteredOrders,
     filteredReturns,
     filteredExpenses,
-    products,
-    settlements,
-    settings,
-    marketplace,
-    demoMode,
-  } = useSellerData();
+    filteredSettlements,
+    filteredAdjustments,
+    firmMap,
+    sellerAccountMap,
+    dateRange,
+    refreshData,
+  } = useBusinessData();
 
-  const [settlementModalOpen, setSettlementModalOpen] = useState(false);
-  const [deletingSettlement, setDeletingSettlement] = useState<SettlementRecord | null>(null);
+  const [adjModalOpen, setAdjModalOpen] = useState(false);
+  const [editingAdj, setEditingAdj] = useState<AccountingAdjustment | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<AccountingAdjustment | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const [form, setForm] = useState({
-    settlementId: '',
-    marketplace: 'Amazon' as Marketplace,
-    periodStart: toISODate(new Date(Date.now() - 14 * 86400000)),
-    periodEnd: toISODate(new Date()),
-    grossSales: 0,
-    marketplaceFees: 0,
-    shippingFees: 0,
-    refunds: 0,
-    tcs: 0,
-    tds: 0,
-    netPayout: 0,
-    status: 'Reconciled' as SettlementStatus,
+  const [adjForm, setAdjForm] = useState({
+    date: getTodayIST(),
+    firmId: firms[0]?.id || '',
+    sellerAccountId: '',
+    type: 'Addition' as 'Addition' | 'Deduction',
+    category: 'Claim Reimbursement',
+    amount: '',
+    reason: '',
+    notes: '',
   });
 
-  const breakdown = useMemo(
+  const pnl = useMemo(
     () =>
-      calculateProfitBreakdown({
+      calculateProfitLoss({
         orders: filteredOrders,
         returns: filteredReturns,
         expenses: filteredExpenses,
+        settlements: filteredSettlements,
+        adjustments: filteredAdjustments,
         products,
-        settings,
-        marketplace,
       }),
-    [filteredOrders, filteredReturns, filteredExpenses, products, settings, marketplace]
+    [
+      filteredOrders,
+      filteredReturns,
+      filteredExpenses,
+      filteredSettlements,
+      filteredAdjustments,
+      products,
+    ]
   );
 
-  const scopedSettlements = useMemo(
-    () =>
-      marketplace === 'Combined'
-        ? settlements
-        : settlements.filter((s) => s.marketplace === marketplace),
-    [settlements, marketplace]
-  );
+  const firmBreakdown = useMemo(() => {
+    return firms.map((firm) => {
+      const fPnl = calculateProfitLoss({
+        orders: filteredOrders.filter((o) => o.firmId === firm.id),
+        returns: filteredReturns.filter((r) => r.firmId === firm.id),
+        expenses: filteredExpenses.filter((e) => e.firmId === firm.id),
+        settlements: filteredSettlements.filter((s) => s.firmId === firm.id),
+        adjustments: filteredAdjustments.filter((a) => a.firmId === firm.id),
+        products,
+      });
+      return { firm, pnl: fPnl };
+    });
+  }, [
+    firms,
+    filteredOrders,
+    filteredReturns,
+    filteredExpenses,
+    filteredSettlements,
+    filteredAdjustments,
+    products,
+  ]);
 
-  const handleAddSettlement = async (e: React.FormEvent) => {
+  const openAddAdj = () => {
+    setEditingAdj(null);
+    setAdjForm({
+      date: getTodayIST(),
+      firmId: firms[0]?.id || '',
+      sellerAccountId: '',
+      type: 'Addition',
+      category: 'Claim Reimbursement',
+      amount: '',
+      reason: '',
+      notes: '',
+    });
+    setAdjModalOpen(true);
+  };
+
+  const openEditAdj = (a: AccountingAdjustment) => {
+    setEditingAdj(a);
+    setAdjForm({
+      date: a.date,
+      firmId: a.firmId,
+      sellerAccountId: a.sellerAccountId || '',
+      type: a.type,
+      category: a.category,
+      amount: String(a.amount),
+      reason: a.reason,
+      notes: a.notes || '',
+    });
+    setAdjModalOpen(true);
+  };
+
+  const handleSaveAdj = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user || !form.settlementId.trim()) return;
+    if (!adjForm.firmId || !adjForm.reason.trim() || Number(adjForm.amount) <= 0) return;
     setSaving(true);
     try {
-      await createSettlement(user.uid, form, demoMode);
-      setSettlementModalOpen(false);
+      const payload = {
+        date: adjForm.date,
+        firmId: adjForm.firmId,
+        sellerAccountId: adjForm.sellerAccountId,
+        type: adjForm.type,
+        category: adjForm.category.trim() || 'Adjustment',
+        amount: round2(Number(adjForm.amount)),
+        reason: adjForm.reason.trim(),
+        notes: adjForm.notes.trim(),
+      };
+      if (editingAdj) {
+        await updateAccountingAdjustment(dataCtx, editingAdj.id, payload);
+      } else {
+        await createAccountingAdjustment(dataCtx, payload);
+      }
+      await refreshData();
+      setAdjModalOpen(false);
     } finally {
       setSaving(false);
     }
   };
 
-  const handleDeleteSettlement = async () => {
-    if (!deletingSettlement) return;
+  const handleDeleteAdj = async () => {
+    if (!deleteTarget) return;
     setSaving(true);
     try {
-      await deleteSettlement(deletingSettlement.id);
-      setDeletingSettlement(null);
+      await deleteAccountingAdjustment(dataCtx, deleteTarget.id);
+      await refreshData();
+      setDeleteTarget(null);
     } finally {
       setSaving(false);
     }
   };
 
-  const waterfallRows = [
-    { label: 'Recognized Revenue (Delivered & Active Orders)', amount: breakdown.recognizedRevenue, type: 'credit' },
-    { label: 'Product Cost (COGS on Recognized Units)', amount: -breakdown.productCost, type: 'debit' },
-    { label: 'Marketplace Referral & Closing Fees', amount: -breakdown.marketplaceFees, type: 'debit' },
-    { label: 'Shipping & Fulfillment Charges', amount: -breakdown.shippingCost, type: 'debit' },
-    { label: 'Packaging Material Cost', amount: -breakdown.packagingCost, type: 'debit' },
-    { label: 'Advertising & PPC Spend', amount: -breakdown.advertisingCost, type: 'debit' },
-    { label: 'Other Applicable Operating Expenses', amount: -breakdown.otherApplicableExpenses, type: 'debit' },
-    { label: 'Return & RTO Logistics / Damage Loss', amount: -breakdown.returnLoss, type: 'debit' },
+  const statementLines: Array<{
+    label: string;
+    formula?: string;
+    amount: number;
+    kind: 'normal' | 'deduction' | 'subtotal' | 'total';
+  }> = [
+    { label: 'Gross Sales (Excluding Cancelled Orders)', amount: pnl.grossSales, kind: 'normal' },
+    { label: 'Less: Sales Returns & Refunds', amount: -pnl.salesRefunds, kind: 'deduction' },
+    {
+      label: 'Net Sales',
+      formula: 'Gross Sales − Sales Refunds',
+      amount: pnl.netSales,
+      kind: 'subtotal',
+    },
+    { label: 'Less: Gross Product Cost of Goods Sold (COGS)', amount: -pnl.grossCogs, kind: 'deduction' },
+    {
+      label: 'Add: Restocked Returned Inventory Recovery',
+      formula: 'Returned sellable units restored to stock',
+      amount: pnl.restockedInventoryRecovery,
+      kind: 'normal',
+    },
+    {
+      label: 'Gross Profit',
+      formula: 'Net Sales − Net COGS',
+      amount: pnl.grossProfit,
+      kind: 'subtotal',
+    },
+    { label: 'Less: Marketplace Commission', amount: -pnl.marketplaceCommission, kind: 'deduction' },
+    { label: 'Less: Order Shipping Charges', amount: -pnl.shippingCharges, kind: 'deduction' },
+    { label: 'Less: Other Platform Fees', amount: -pnl.otherPlatformCharges, kind: 'deduction' },
+    { label: 'Less: Return / RTO Shipping Charges', amount: -pnl.returnShippingCharges, kind: 'deduction' },
+    { label: 'Less: Advertising Expenses', amount: -pnl.advertisingExpenses, kind: 'deduction' },
+    {
+      label: 'Less: Operating Expenses (Packaging, Salary, Rent, Electricity, Internet, Office)',
+      amount: -pnl.operatingExpenses,
+      kind: 'deduction',
+    },
+    {
+      label: 'Operating Profit',
+      formula: 'Gross Profit − Marketplace Charges − Advertising − Operating Expenses',
+      amount: pnl.operatingProfit,
+      kind: 'subtotal',
+    },
+    { label: 'Less: Other Applicable Expenses', amount: -pnl.otherExpenses, kind: 'deduction' },
+    {
+      label: 'Less: Damaged Returned Product Loss',
+      formula: 'Tracked separately from restocked inventory',
+      amount: -pnl.damagedProductLoss,
+      kind: 'deduction',
+    },
+    {
+      label: 'Add / Less: Traceable Accounting Adjustments (Net)',
+      formula: `+${formatINR(pnl.adjustmentAdditions, false)} / −${formatINR(pnl.adjustmentDeductions, false)}`,
+      amount: pnl.netAdjustments,
+      kind: 'normal',
+    },
+    {
+      label: 'Final Net Profit / Loss',
+      formula: `Profit Margin: ${formatPercent(pnl.profitMarginPct)}`,
+      amount: pnl.finalNetProfit,
+      kind: 'total',
+    },
   ];
 
-  const marginPct =
-    breakdown.recognizedRevenue > 0
-      ? ((breakdown.estimatedProfit / breakdown.recognizedRevenue) * 100).toFixed(1)
-      : '0.0';
+  const handleExportPDF = () => {
+    exportTableToPDF({
+      filename: `profit_loss_${getTodayIST()}.pdf`,
+      title: 'Profit & Loss Accounting Statement',
+      subtitle: `Period: ${
+        dateRange.preset === 'all'
+          ? 'All Time'
+          : `${formatDisplayDate(dateRange.startDate)} to ${formatDisplayDate(dateRange.endDate)}`
+      } (IST)`,
+      columns: ['Line Item', 'Formula / Note', 'Amount (INR)'],
+      rows: statementLines.map((l) => [l.label, l.formula || '', formatINR(l.amount)]),
+      orientation: 'portrait',
+    });
+  };
+
+  const handleExportExcel = () => {
+    exportToExcel(
+      `profit_loss_${getTodayIST()}.xlsx`,
+      'Profit_Loss',
+      statementLines.map((l) => ({
+        'Line Item': l.label,
+        'Formula / Note': l.formula || '',
+        'Amount (INR)': l.amount,
+      }))
+    );
+  };
 
   return (
     <div className="space-y-6">
-      {/* Important Accounting Disclaimer & Completeness Notice */}
-      <div className="bg-slate-900 text-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
-        <div>
-          <span className="font-semibold text-white">Automatic Profit Engine ({marketplace}): </span>
-          Estimated profit uses your configured SKU purchase costs and fee assumptions (Amazon{' '}
-          {settings.defaultAmazonFeePct}%, Flipkart {settings.defaultFlipkartFeePct}%) and may
-          differ from final marketplace settlement payouts.
+      {/* Top KPI Summary */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+          <p className="text-xs text-slate-500 dark:text-slate-400">Net Sales</p>
+          <p className="mt-1.5 text-lg font-bold font-mono tabular-nums text-blue-600 dark:text-blue-400">
+            {formatINR(pnl.netSales, false)}
+          </p>
         </div>
-        <Link
-          to="/settings"
-          className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded-md font-medium whitespace-nowrap"
-        >
-          Configure Cost Rules
-        </Link>
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+          <p className="text-xs text-slate-500 dark:text-slate-400">Gross Profit</p>
+          <p className="mt-1.5 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+            {formatINR(pnl.grossProfit, false)}
+          </p>
+        </div>
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+          <p className="text-xs text-slate-500 dark:text-slate-400">Operating Profit</p>
+          <p className="mt-1.5 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+            {formatINR(pnl.operatingProfit, false)}
+          </p>
+        </div>
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+          <p className="text-xs text-slate-500 dark:text-slate-400">Final Net Profit / Loss</p>
+          <p
+            className={`mt-1.5 text-lg font-bold font-mono tabular-nums ${
+              pnl.finalNetProfit >= 0
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : 'text-red-600 dark:text-red-400'
+            }`}
+          >
+            {formatINR(pnl.finalNetProfit, false)}
+          </p>
+        </div>
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+          <p className="text-xs text-slate-500 dark:text-slate-400">Profit Margin</p>
+          <p
+            className={`mt-1.5 text-lg font-bold font-mono tabular-nums ${
+              pnl.profitMarginPct >= 0
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : 'text-red-600 dark:text-red-400'
+            }`}
+          >
+            {formatPercent(pnl.profitMarginPct)}
+          </p>
+        </div>
       </div>
 
-      {breakdown.isCostDataIncomplete && (
-        <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex items-start gap-3 text-xs text-amber-900">
-          <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+      {/* Main Statement Table */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <p className="font-semibold">
-              Incomplete Cost Data Detected ({breakdown.missingCostOrderCount} order(s))
-            </p>
-            <p className="mt-1">
-              The following SKUs are missing purchase cost information and are NOT silently treated
-              as verified ₹0 cost: <span className="font-mono">{breakdown.missingCostSkus.join(', ')}</span>.
-              Update their Purchase Price in Products for accurate profit reporting.
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* Top Comparison: Estimated vs Reconciled Profit */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs font-medium text-slate-500">Estimated Net Business Profit</p>
-          <p
-            className={`text-2xl font-bold mt-2 tabular-nums ${
-              breakdown.estimatedProfit >= 0 ? 'text-emerald-700' : 'text-red-600'
-            }`}
-          >
-            {formatINR(breakdown.estimatedProfit)}
-          </p>
-          <p className="text-xs text-slate-500 mt-1.5 tabular-nums">
-            Net margin: {marginPct}% {breakdown.isCostDataIncomplete ? '· Incomplete cost data' : ''}
-          </p>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs font-medium text-slate-500">Reconciled Profit (Settled Orders)</p>
-          <p
-            className={`text-2xl font-bold mt-2 tabular-nums ${
-              breakdown.reconciledProfit >= 0 ? 'text-slate-900' : 'text-red-600'
-            }`}
-          >
-            {formatINR(breakdown.reconciledProfit)}
-          </p>
-          <p className="text-xs text-slate-500 mt-1.5 tabular-nums">
-            {breakdown.reconciledOrderCount} settled · {breakdown.unreconciledOrderCount} pending
-            reconciliation
-          </p>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs font-medium text-slate-500">
-            Inventory Purchases (Excluded from Operating P&L)
-          </p>
-          <p className="text-2xl font-bold text-slate-900 mt-2 tabular-nums">
-            {formatINR(breakdown.inventoryPurchasesExcluded)}
-          </p>
-          <p className="text-xs text-slate-500 mt-1.5">
-            Tracked separately from COGS to prevent double counting
-          </p>
-        </div>
-      </div>
-
-      {/* Profit & Loss Waterfall Statement + Tax Accounting */}
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-        <div className="xl:col-span-2 bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200">
-            <h2 className="text-sm font-semibold text-slate-900">
-              Profit & Loss Statement ({marketplace})
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+              Transparent Profit & Loss Statement
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Recognized Revenue minus COGS, Marketplace Fees, Shipping, Packaging, Ads, Expenses & Return Loss
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Inventory purchase expenses ({formatINR(pnl.productPurchaseOutlayExcluded)}) are
+              excluded to avoid double-counting with order COGS.
             </p>
           </div>
-          <div className="divide-y divide-slate-100">
-            {waterfallRows.map((row) => (
-              <div
-                key={row.label}
-                className="px-5 py-3 flex items-center justify-between gap-4 text-sm"
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExportExcel}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              <Download className="w-3.5 h-3.5" /> Excel
+            </button>
+            <button
+              type="button"
+              onClick={handleExportPDF}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 dark:bg-blue-600 hover:bg-slate-800 rounded-lg"
+            >
+              <Download className="w-3.5 h-3.5" /> PDF
+            </button>
+          </div>
+        </div>
+
+        <table className="w-full text-left text-xs">
+          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+            {statementLines.map((line, i) => (
+              <tr
+                key={i}
+                className={
+                  line.kind === 'total'
+                    ? 'bg-slate-900 text-white dark:bg-slate-800'
+                    : line.kind === 'subtotal'
+                      ? 'bg-slate-50 dark:bg-slate-800/60 font-semibold'
+                      : ''
+                }
               >
-                <span className="text-slate-700">{row.label}</span>
-                <span
-                  className={`font-mono tabular-nums font-medium ${
-                    row.type === 'credit' ? 'text-slate-900 font-semibold' : 'text-red-600'
+                <td className="px-5 py-3">
+                  <div className={line.kind === 'total' ? 'text-sm font-bold' : ''}>{line.label}</div>
+                  {line.formula && (
+                    <div
+                      className={`text-[11px] mt-0.5 ${
+                        line.kind === 'total' ? 'text-slate-300' : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {line.formula}
+                    </div>
+                  )}
+                </td>
+                <td
+                  className={`px-5 py-3 text-right font-mono tabular-nums whitespace-nowrap ${
+                    line.kind === 'total'
+                      ? `text-base font-bold ${
+                          line.amount >= 0 ? 'text-emerald-400' : 'text-red-400'
+                        }`
+                      : line.kind === 'deduction' && line.amount < 0
+                        ? 'text-red-600 dark:text-red-400'
+                        : line.amount >= 0
+                          ? 'text-slate-900 dark:text-white'
+                          : 'text-red-600 dark:text-red-400'
                   }`}
                 >
-                  {row.type === 'debit' && row.amount < 0
-                    ? `- ${formatINR(Math.abs(row.amount))}`
-                    : formatINR(row.amount)}
-                </span>
-              </div>
+                  {formatINR(line.amount)}
+                </td>
+              </tr>
             ))}
-            <div className="px-5 py-4 bg-slate-50 flex items-center justify-between gap-4 text-sm font-bold">
-              <span className="text-slate-900">Estimated Net Business Profit</span>
-              <span
-                className={`font-mono tabular-nums text-base ${
-                  breakdown.estimatedProfit >= 0 ? 'text-emerald-700' : 'text-red-600'
-                }`}
-              >
-                {formatINR(breakdown.estimatedProfit)}
-              </span>
-            </div>
-          </div>
+          </tbody>
+        </table>
+      </div>
+
+      {/* Firm-wise P&L Summary */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-white">Firm-wise P&L Summary</h3>
         </div>
-
-        {/* GST, TCS & TDS Accounting Treatment */}
-        <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-900">
-              GST, TCS & TDS Tax Accounting
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Tracked separately from Net Business Profit per Indian GST & Income Tax rules
-            </p>
-
-            <div className="mt-5 space-y-4">
-              <div className="pb-3 border-b border-slate-100">
-                <div className="flex items-center justify-between text-sm">
-                  <span className="text-slate-700 font-medium">Output GST Liability</span>
-                  <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                    {formatINR(breakdown.gstOutputLiability)}
-                  </span>
-                </div>
-                <p className="text-xs text-slate-500 mt-1">
-                  Derived from product GST slabs on recognized sales. Offset against Input Tax
-                  Credit (ITC) from purchase & marketplace fee invoices.
-                </p>
-              </div>
-
-              <div className="pb-3 border-b border-slate-100">
-                <div className="flex items-center justify-between text-sm">
-                  <span className="text-slate-700 font-medium">
-                    TCS Collected ({settings.tcsRateDefault ?? 1}%)
-                  </span>
-                  <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                    {formatINR(breakdown.tcsCollected)}
-                  </span>
-                </div>
-                <p className="text-xs text-slate-500 mt-1">
-                  Sec 52 CGST Tax Collected at Source by Amazon/Flipkart. Claimable in your GST
-                  Electronic Cash Ledger (asset, not an expense).
-                </p>
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between text-sm">
-                  <span className="text-slate-700 font-medium">
-                    TDS Deducted ({settings.tdsRateDefault ?? 1}%)
-                  </span>
-                  <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                    {formatINR(breakdown.tdsDeducted)}
-                  </span>
-                </div>
-                <p className="text-xs text-slate-500 mt-1">
-                  Sec 194-O Income Tax deducted by e-commerce operators. Claimable against annual
-                  income tax liability via Form 26AS / AIS.
-                </p>
-              </div>
-            </div>
-          </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300">
+              <tr>
+                <th className="px-4 py-3 font-semibold">Firm</th>
+                <th className="px-4 py-3 font-semibold text-right">Net Sales</th>
+                <th className="px-4 py-3 font-semibold text-right">Net COGS</th>
+                <th className="px-4 py-3 font-semibold text-right">Marketplace Fees</th>
+                <th className="px-4 py-3 font-semibold text-right">Expenses</th>
+                <th className="px-4 py-3 font-semibold text-right">Net Profit</th>
+                <th className="px-4 py-3 font-semibold text-right">Margin</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {firmBreakdown.map(({ firm, pnl: fp }) => (
+                <tr key={firm.id}>
+                  <td className="px-4 py-3 font-medium text-slate-900 dark:text-white">{firm.name}</td>
+                  <td className="px-4 py-3 text-right font-mono tabular-nums">{formatINR(fp.netSales)}</td>
+                  <td className="px-4 py-3 text-right font-mono tabular-nums">{formatINR(fp.netCogs)}</td>
+                  <td className="px-4 py-3 text-right font-mono tabular-nums">
+                    {formatINR(fp.totalMarketplaceCharges)}
+                  </td>
+                  <td className="px-4 py-3 text-right font-mono tabular-nums">
+                    {formatINR(fp.advertisingExpenses + fp.operatingExpenses + fp.otherExpenses)}
+                  </td>
+                  <td
+                    className={`px-4 py-3 text-right font-mono font-semibold tabular-nums ${
+                      fp.finalNetProfit >= 0
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-red-600 dark:text-red-400'
+                    }`}
+                  >
+                    {formatINR(fp.finalNetProfit)}
+                  </td>
+                  <td className="px-4 py-3 text-right font-mono tabular-nums">
+                    {formatPercent(fp.profitMarginPct)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </div>
 
-      {/* Marketplace Settlement Payouts Table */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+      {/* Traceable Accounting Adjustments */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
           <div>
-            <h2 className="text-sm font-semibold text-slate-900">
-              Marketplace Settlements & Reconciliation
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Track actual Amazon and Flipkart settlement batches against order estimates
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+              Editable & Traceable Accounting Adjustments
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Record SAFE-T / SPF claims, supplier credit notes, or manual accounting corrections
             </p>
           </div>
           <button
             type="button"
-            onClick={() => setSettlementModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg whitespace-nowrap"
+            onClick={openAddAdj}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg whitespace-nowrap"
           >
-            <Plus className="w-4 h-4" />
-            Record Settlement
+            <Plus className="w-3.5 h-3.5" /> Add Adjustment
           </button>
         </div>
 
-        {scopedSettlements.length === 0 ? (
-          <div className="p-10 text-center text-xs text-slate-500">
-            No settlement batches logged yet. Record payouts from your Amazon or Flipkart payment
-            reports to compare reconciled profit.
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-500">
-                  <th className="text-left px-4 py-3">Settlement ID</th>
-                  <th className="text-left px-4 py-3">Marketplace</th>
-                  <th className="text-left px-4 py-3">Period</th>
-                  <th className="text-right px-4 py-3">Gross Sales</th>
-                  <th className="text-right px-4 py-3">Fees & Ship</th>
-                  <th className="text-right px-4 py-3">Refunds</th>
-                  <th className="text-right px-4 py-3">TCS / TDS</th>
-                  <th className="text-right px-4 py-3">Net Payout</th>
-                  <th className="text-left px-4 py-3">Status</th>
-                  <th className="text-right px-4 py-3">Action</th>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300">
+              <tr>
+                <th className="px-4 py-3 font-semibold">Date</th>
+                <th className="px-4 py-3 font-semibold">Firm / Account</th>
+                <th className="px-4 py-3 font-semibold">Type & Category</th>
+                <th className="px-4 py-3 font-semibold">Reason & Notes</th>
+                <th className="px-4 py-3 font-semibold text-right">Amount</th>
+                <th className="px-4 py-3 font-semibold text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {filteredAdjustments.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-6 py-8 text-center text-slate-500">
+                    No accounting adjustments in this period.
+                  </td>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {scopedSettlements.map((s) => (
-                  <tr key={s.id} className="hover:bg-slate-50/70">
-                    <td className="px-4 py-3 font-mono text-xs font-medium text-slate-900">
-                      {s.settlementId}
+              ) : (
+                filteredAdjustments.map((a) => (
+                  <tr key={a.id}>
+                    <td className="px-4 py-3 font-mono tabular-nums whitespace-nowrap">
+                      {formatDisplayDate(a.date)}
                     </td>
-                    <td className="px-4 py-3 text-xs text-slate-700">{s.marketplace}</td>
-                    <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap tabular-nums">
-                      {formatDisplayDate(s.periodStart, settings.dateFormat)} –{' '}
-                      {formatDisplayDate(s.periodEnd, settings.dateFormat)}
+                    <td className="px-4 py-3">
+                      <div className="font-medium text-slate-900 dark:text-white">
+                        {firmMap.get(a.firmId)?.name || 'Firm'}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {a.sellerAccountId
+                          ? sellerAccountMap.get(a.sellerAccountId)?.accountName
+                          : 'Firm-level'}
+                      </div>
                     </td>
-                    <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-800">
-                      {formatINR(s.grossSales)}
+                    <td className="px-4 py-3">
+                      <span
+                        className={
+                          a.type === 'Addition'
+                            ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                            : 'text-red-600 dark:text-red-400 font-semibold'
+                        }
+                      >
+                        {a.type}
+                      </span>{' '}
+                      · {a.category}
                     </td>
-                    <td className="px-4 py-3 text-right font-mono tabular-nums text-red-600">
-                      {formatINR((s.marketplaceFees || 0) + (s.shippingFees || 0))}
-                    </td>
-                    <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-600">
-                      {formatINR(s.refunds || 0)}
-                    </td>
-                    <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-600">
-                      {formatINR((s.tcs || 0) + (s.tds || 0))}
-                    </td>
-                    <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums text-emerald-700">
-                      {formatINR(s.netPayout)}
+                    <td className="px-4 py-3">
+                      <div className="text-slate-900 dark:text-white">{a.reason}</div>
+                      {a.notes && <div className="text-[11px] text-slate-500">{a.notes}</div>}
                     </td>
                     <td
-                      className={`px-4 py-3 text-xs font-semibold ${
-                        s.status === 'Reconciled'
-                          ? 'text-emerald-700'
-                          : s.status === 'Mismatch'
-                            ? 'text-red-600'
-                            : 'text-amber-700'
+                      className={`px-4 py-3 text-right font-mono font-semibold tabular-nums ${
+                        a.type === 'Addition'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-red-600 dark:text-red-400'
                       }`}
                     >
-                      {s.status}
+                      {a.type === 'Addition' ? '+' : '−'}
+                      {formatINR(a.amount)}
                     </td>
-                    <td className="px-4 py-3 text-right">
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
                       <button
                         type="button"
-                        onClick={() => setDeletingSettlement(s)}
-                        className="p-1.5 text-slate-400 hover:text-red-600 rounded"
-                        title="Delete settlement"
+                        onClick={() => openEditAdj(a)}
+                        className="p-1.5 text-slate-500 hover:text-slate-900 dark:hover:text-white"
                       >
-                        <Trash2 className="w-4 h-4" />
+                        <Edit2 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(a)}
+                        className="p-1.5 text-slate-500 hover:text-red-600"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </td>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
 
-      {/* Add Settlement Modal */}
+      {/* Adjustment Modal */}
       <Modal
-        open={settlementModalOpen}
-        title="Record Marketplace Settlement"
-        subtitle="Log an Amazon or Flipkart bank settlement report for reconciliation."
-        onClose={() => setSettlementModalOpen(false)}
+        open={adjModalOpen}
+        title={editingAdj ? 'Edit Accounting Adjustment' : 'Add Accounting Adjustment'}
+        onClose={() => setAdjModalOpen(false)}
+        maxWidthClass="max-w-lg"
       >
-        <form onSubmit={handleAddSettlement} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <form onSubmit={handleSaveAdj} className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Settlement ID *
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Date *
+              </label>
+              <input
+                type="date"
+                required
+                value={adjForm.date}
+                onChange={(e) => setAdjForm({ ...adjForm, date: e.target.value })}
+                className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Type *
+              </label>
+              <select
+                value={adjForm.type}
+                onChange={(e) =>
+                  setAdjForm({ ...adjForm, type: e.target.value as 'Addition' | 'Deduction' })
+                }
+                className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+              >
+                <option value="Addition">Addition (+ Profit / Claim Reimbursement)</option>
+                <option value="Deduction">Deduction (− Penalty / Write-off)</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Firm *
+              </label>
+              <select
+                required
+                value={adjForm.firmId}
+                onChange={(e) =>
+                  setAdjForm({ ...adjForm, firmId: e.target.value, sellerAccountId: '' })
+                }
+                className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+              >
+                {firms.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Seller Account (Optional)
+              </label>
+              <select
+                value={adjForm.sellerAccountId}
+                onChange={(e) => setAdjForm({ ...adjForm, sellerAccountId: e.target.value })}
+                className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+              >
+                <option value="">Firm-level</option>
+                {sellerAccounts
+                  .filter((a) => a.firmId === adjForm.firmId)
+                  .map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.accountName}
+                    </option>
+                  ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Category
               </label>
               <input
                 type="text"
-                required
-                value={form.settlementId}
-                onChange={(e) => setForm({ ...form, settlementId: e.target.value })}
-                placeholder="e.g. AMZ-STL-2026-11"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono"
+                value={adjForm.category}
+                onChange={(e) => setAdjForm({ ...adjForm, category: e.target.value })}
+                className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Marketplace</label>
-              <select
-                value={form.marketplace}
-                onChange={(e) => setForm({ ...form, marketplace: e.target.value as Marketplace })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-              >
-                <option value="Amazon">Amazon</option>
-                <option value="Flipkart">Flipkart</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Period Start</label>
-              <input
-                type="date"
-                required
-                value={form.periodStart}
-                onChange={(e) => setForm({ ...form, periodStart: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Period End</label>
-              <input
-                type="date"
-                required
-                value={form.periodEnd}
-                onChange={(e) => setForm({ ...form, periodEnd: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Gross Sales (₹)
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Amount (₹) *
               </label>
               <input
                 type="number"
-                step="0.01"
-                value={form.grossSales}
-                onChange={(e) => setForm({ ...form, grossSales: Number(e.target.value) })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Marketplace Fees (₹)
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                value={form.marketplaceFees}
-                onChange={(e) => setForm({ ...form, marketplaceFees: Number(e.target.value) })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Shipping Fees (₹)
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                value={form.shippingFees}
-                onChange={(e) => setForm({ ...form, shippingFees: Number(e.target.value) })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Refunds (₹)</label>
-              <input
-                type="number"
-                step="0.01"
-                value={form.refunds}
-                onChange={(e) => setForm({ ...form, refunds: Number(e.target.value) })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">TCS (₹)</label>
-              <input
-                type="number"
-                step="0.01"
-                value={form.tcs}
-                onChange={(e) => setForm({ ...form, tcs: Number(e.target.value) })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">TDS (₹)</label>
-              <input
-                type="number"
-                step="0.01"
-                value={form.tds}
-                onChange={(e) => setForm({ ...form, tds: Number(e.target.value) })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Net Bank Payout (₹) *
-              </label>
-              <input
-                type="number"
+                min="0.01"
                 step="0.01"
                 required
-                value={form.netPayout}
-                onChange={(e) => setForm({ ...form, netPayout: Number(e.target.value) })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"
+                value={adjForm.amount}
+                onChange={(e) => setAdjForm({ ...adjForm, amount: e.target.value })}
+                className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
               />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Status</label>
-              <select
-                value={form.status}
-                onChange={(e) => setForm({ ...form, status: e.target.value as SettlementStatus })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-              >
-                <option value="Reconciled">Reconciled</option>
-                <option value="Pending">Pending</option>
-                <option value="Mismatch">Mismatch</option>
-              </select>
             </div>
           </div>
 
-          <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+              Reason *
+            </label>
+            <input
+              type="text"
+              required
+              value={adjForm.reason}
+              onChange={(e) => setAdjForm({ ...adjForm, reason: e.target.value })}
+              placeholder="e.g. Amazon SAFE-T reimbursement approved"
+              className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+              Audit Notes
+            </label>
+            <input
+              type="text"
+              value={adjForm.notes}
+              onChange={(e) => setAdjForm({ ...adjForm, notes: e.target.value })}
+              className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
-              onClick={() => setSettlementModalOpen(false)}
-              className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg"
+              onClick={() => setAdjModalOpen(false)}
+              className="px-4 py-2 text-xs font-medium border border-slate-300 dark:border-slate-700 rounded-lg"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={saving}
-              className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
+              className="px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
             >
-              {saving ? 'Saving...' : 'Save Settlement'}
+              {saving ? 'Saving...' : 'Save Adjustment'}
             </button>
           </div>
         </form>
       </Modal>
 
       <ConfirmDialog
-        open={Boolean(deletingSettlement)}
-        title="Delete Settlement"
-        message={`Delete settlement batch ${deletingSettlement?.settlementId}?`}
+        open={Boolean(deleteTarget)}
+        title="Delete Accounting Adjustment"
+        message={`Delete adjustment "${deleteTarget?.reason}" (${formatINR(deleteTarget?.amount || 0)})?`}
         loading={saving}
-        onConfirm={() => void handleDeleteSettlement()}
-        onCancel={() => setDeletingSettlement(null)}
+        onConfirm={() => void handleDeleteAdj()}
+        onCancel={() => setDeleteTarget(null)}
       />
     </div>
   );

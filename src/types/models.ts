@@ -1,365 +1,415 @@
 import type { Timestamp } from 'firebase/firestore';
 
 export type Marketplace = 'Amazon' | 'Flipkart';
-export type MarketplaceFilter = 'Combined' | 'Amazon' | 'Flipkart';
-export type ExpenseMarketplace = 'Amazon' | 'Flipkart' | 'General';
+export type MarketplaceFilter = 'All' | 'Amazon' | 'Flipkart';
+export type RecordSource = 'manual' | 'imported';
+export type StorageMode = 'firebase' | 'local';
 
 export type DateRangePreset =
   | 'today'
   | 'yesterday'
-  | 'last7'
-  | 'last30'
+  | 'thisWeek'
   | 'thisMonth'
-  | 'lastMonth'
+  | 'previousMonth'
   | 'all'
   | 'custom';
 
 export interface DateRangeFilter {
   preset: DateRangePreset;
-  startDate: string; // YYYY-MM-DD
-  endDate: string;   // YYYY-MM-DD
+  startDate: string; // YYYY-MM-DD (IST)
+  endDate: string;   // YYYY-MM-DD (IST)
+}
+
+export interface BusinessScopeFilter {
+  firmId: string;          // 'ALL' or specific firm id
+  marketplace: MarketplaceFilter;
+  sellerAccountId: string; // 'ALL' or specific seller account id
 }
 
 export type OrderStatus =
-  | 'Pending'
-  | 'Processing'
+  | 'New'
+  | 'Confirmed'
+  | 'Packed'
   | 'Shipped'
   | 'Delivered'
   | 'Cancelled'
-  | 'Returned'
+  | 'Customer Returned'
   | 'RTO';
 
-export type PaymentStatus = 'Pending' | 'Paid' | 'Settled' | 'Refunded' | 'COD';
-export type SettlementStatus = 'Unreconciled' | 'Reconciled' | 'Mismatch';
+export const ORDER_STATUSES: OrderStatus[] = [
+  'New',
+  'Confirmed',
+  'Packed',
+  'Shipped',
+  'Delivered',
+  'Cancelled',
+  'Customer Returned',
+  'RTO',
+];
+
+export type PaymentStatus = 'Pending' | 'Paid' | 'COD' | 'Settled' | 'Refunded';
+export const PAYMENT_STATUSES: PaymentStatus[] = ['Pending', 'Paid', 'COD', 'Settled', 'Refunded'];
 
 export type ReturnType = 'Customer Return' | 'RTO';
-export type ReturnStatus = 'Requested' | 'In Transit' | 'Received' | 'Refunded' | 'Claim Raised' | 'Closed';
 export type ProductCondition = 'Sellable' | 'Damaged' | 'Missing Parts' | 'Unopened' | 'Pending Inspection';
+export type InventoryDisposition = 'Restocked' | 'Damaged' | 'Pending';
 
-export type StockLocation = 'Amazon' | 'Flipkart' | 'Warehouse' | 'Reserved' | 'Damaged';
-export type StockMovementType = 'Add' | 'Reduce' | 'Edit' | 'OrderImport' | 'ReturnRestock' | 'PurchaseImport';
+export type StockMovementType =
+  | 'Stock In'
+  | 'Stock Out'
+  | 'Damaged'
+  | 'Returned'
+  | 'Order'
+  | 'Adjustment';
 
 export type ExpenseCategory =
   | 'Product Purchase'
-  | 'Packaging'
+  | 'Packaging Material'
   | 'Shipping'
   | 'Advertising'
-  | 'Labour'
-  | 'Software'
+  | 'Salary'
+  | 'Electricity'
+  | 'Rent'
+  | 'Internet'
+  | 'Office Expenses'
   | 'Other Expenses';
 
-export type NotificationType =
-  | 'Low Stock'
-  | 'Out of Stock'
-  | 'New Order'
-  | 'Return Request'
-  | 'RTO Order'
-  | 'Failed Sync'
-  | 'Marketplace Disconnected'
-  | 'Settlement Mismatch';
+export const EXPENSE_CATEGORIES: ExpenseCategory[] = [
+  'Product Purchase',
+  'Packaging Material',
+  'Shipping',
+  'Advertising',
+  'Salary',
+  'Electricity',
+  'Rent',
+  'Internet',
+  'Office Expenses',
+  'Other Expenses',
+];
 
-export type IntegrationStatus =
-  | 'Connected'
-  | 'Disconnected'
-  | 'Authentication Required'
-  | 'Sync Failed';
+export const PAYMENT_METHODS = [
+  'Bank Transfer',
+  'UPI',
+  'Cash',
+  'Debit / Credit Card',
+  'Marketplace Deduction',
+  'Cheque',
+] as const;
+
+export interface Firm {
+  id: string;
+  ownerId: string;
+  name: string;
+  code: string;
+  gstin?: string;
+  pan?: string;
+  state?: string;
+  address?: string;
+  contactEmail?: string;
+  contactPhone?: string;
+  notes?: string;
+  isActive: boolean;
+  createdAt?: Timestamp | string | null;
+  updatedAt?: Timestamp | string | null;
+}
+
+export interface SellerAccount {
+  id: string;
+  ownerId: string;
+  firmId: string;
+  marketplace: Marketplace;
+  accountName: string;
+  sellerId?: string;
+  bankAccountLabel?: string;
+  defaultCommissionPct: number;
+  defaultShippingCharge: number;
+  isActive: boolean;
+  notes?: string;
+  createdAt?: Timestamp | string | null;
+  updatedAt?: Timestamp | string | null;
+}
 
 export interface Product {
   id: string;
   ownerId: string;
   name: string;
   sku: string;
-  asin?: string;
-  fsn?: string;
-  category?: string;
+  category: string;
   purchasePrice: number;
-  mrp: number;
-  amazonPrice: number;
-  flipkartPrice: number;
-  gstRate: number;
+  sellingPrice: number;
   openingStock: number;
-  reorderLevel: number;
-  imageUrl?: string;
-  isDemo: boolean;
-  createdAt?: Timestamp | null;
-  updatedAt?: Timestamp | null;
-}
-
-export interface MarketplaceListing {
-  id: string;
-  ownerId: string;
-  productId: string;
-  sku: string;
-  marketplace: Marketplace;
-  externalId: string;
-  listingTitle?: string;
-  sellingPrice: number;
-  status: 'Active' | 'Inactive' | 'Suppressed';
-  isDemo: boolean;
-  createdAt?: Timestamp | null;
-  updatedAt?: Timestamp | null;
-}
-
-export interface Order {
-  id: string;
-  ownerId: string;
-  orderId: string;
-  marketplace: Marketplace;
-  orderDate: string; // YYYY-MM-DD
-  productId?: string;
-  productName: string;
-  sku: string;
-  quantity: number;
-  sellingPrice: number;
-  totalAmount: number;
-  orderStatus: OrderStatus;
-  paymentStatus: PaymentStatus;
-  customerState?: string;
-  marketplaceFee?: number;
-  shippingCharge?: number;
-  packagingCost?: number;
-  productCostSnapshot?: number;
-  gstAmount?: number;
-  tcsAmount?: number;
-  tdsAmount?: number;
-  settlementStatus?: SettlementStatus;
-  settledAmount?: number;
-  isDemo: boolean;
-  createdAt?: Timestamp | null;
-  updatedAt?: Timestamp | null;
-}
-
-export interface InventoryRecord {
-  id: string;
-  ownerId: string;
-  productId: string;
-  productName: string;
-  sku: string;
-  amazonStock: number;
-  flipkartStock: number;
-  warehouseStock: number;
-  reservedStock: number;
+  currentStock: number;
   damagedStock: number;
-  totalPhysicalStock: number;
-  availableStock: number;
+  returnedStock: number;
   reorderLevel: number;
-  isDemo: boolean;
-  createdAt?: Timestamp | null;
-  updatedAt?: Timestamp | null;
+  marketplace: Marketplace | 'Both';
+  firmId: string;
+  sellerAccountId: string;
+  description?: string;
+  source: RecordSource;
+  createdAt?: Timestamp | string | null;
+  updatedAt?: Timestamp | string | null;
 }
 
 export interface StockMovement {
   id: string;
   ownerId: string;
+  date: string; // YYYY-MM-DD
   productId: string;
-  sku: string;
   productName: string;
-  location: StockLocation;
+  sku: string;
+  firmId: string;
+  sellerAccountId: string;
   movementType: StockMovementType;
-  quantityDelta: number;
+  quantityDelta: number; // positive or negative
+  previousStock: number;
+  newStock: number;
+  reason: string;
   referenceId?: string;
-  notes?: string;
-  isDemo: boolean;
-  createdAt?: Timestamp | null;
+  createdAt?: Timestamp | string | null;
+}
+
+export interface OrderStatusHistoryEntry {
+  status: OrderStatus;
+  changedAt: string; // ISO IST timestamp
+  note?: string;
+}
+
+export interface Order {
+  id: string;
+  ownerId: string;
+  orderDate: string; // YYYY-MM-DD
+  orderId: string;
+  marketplace: Marketplace;
+  firmId: string;
+  firmName: string;
+  sellerAccountId: string;
+  sellerAccountName: string;
+  productId?: string;
+  productName: string;
+  sku: string;
+  quantity: number;
+  sellingPrice: number;        // per-unit selling price
+  totalAmount: number;         // quantity * sellingPrice
+  productPurchaseCost: number; // total purchase cost for the order line (unitCost * quantity)
+  shippingCharge: number;
+  marketplaceCommission: number;
+  otherPlatformFees: number;
+  orderStatus: OrderStatus;
+  paymentStatus: PaymentStatus;
+  remarks?: string;
+  source: RecordSource;
+  statusHistory: OrderStatusHistoryEntry[];
+  createdAt?: Timestamp | string | null;
+  updatedAt?: Timestamp | string | null;
 }
 
 export interface ReturnRecord {
   id: string;
   ownerId: string;
-  returnId: string;
-  originalOrderId: string;
-  marketplace: Marketplace;
-  returnType: ReturnType;
+  orderId: string;
+  returnDate: string; // YYYY-MM-DD
   productId?: string;
   productName: string;
   sku: string;
-  quantity: number;
-  returnDate: string; // YYYY-MM-DD
+  marketplace: Marketplace;
+  firmId: string;
+  firmName: string;
+  sellerAccountId: string;
+  sellerAccountName: string;
+  returnType: ReturnType;
   returnReason: string;
-  returnStatus: ReturnStatus;
-  refundAmount: number;
-  returnLoss?: number;
   productCondition: ProductCondition;
-  imageUrl?: string;
-  isDemo: boolean;
-  createdAt?: Timestamp | null;
-  updatedAt?: Timestamp | null;
+  refundAmount: number;
+  returnedQuantity: number;
+  inventoryDisposition: InventoryDisposition;
+  returnShippingCharges: number;
+  damagedLoss: number;
+  remarks?: string;
+  source: RecordSource;
+  createdAt?: Timestamp | string | null;
+  updatedAt?: Timestamp | string | null;
 }
 
 export interface ExpenseRecord {
   id: string;
   ownerId: string;
   expenseDate: string; // YYYY-MM-DD
-  name: string;
+  firmId: string;
+  firmName: string;
+  sellerAccountId?: string; // optional
+  sellerAccountName?: string;
   category: ExpenseCategory;
+  description: string;
   amount: number;
-  marketplace: ExpenseMarketplace;
   paymentMethod: string;
+  invoiceNumber?: string;
   notes?: string;
-  invoiceUrl?: string;
-  invoiceName?: string;
-  isInventoryPurchase: boolean;
-  isDemo: boolean;
-  createdAt?: Timestamp | null;
-  updatedAt?: Timestamp | null;
+  source: RecordSource;
+  createdAt?: Timestamp | string | null;
+  updatedAt?: Timestamp | string | null;
 }
 
 export interface SettlementRecord {
   id: string;
   ownerId: string;
+  settlementDate: string; // YYYY-MM-DD
+  marketplace: Marketplace;
+  firmId: string;
+  firmName: string;
+  sellerAccountId: string;
+  sellerAccountName: string;
   settlementId: string;
-  marketplace: Marketplace;
-  periodStart: string;
-  periodEnd: string;
-  grossSales: number;
-  marketplaceFees?: number;
-  shippingFees?: number;
-  refunds?: number;
-  tcs?: number;
-  tds?: number;
-  netPayout: number;
-  status: SettlementStatus;
-  isDemo: boolean;
-  createdAt?: Timestamp | null;
-  updatedAt?: Timestamp | null;
+  grossOrderAmount: number;
+  refunds: number;
+  commission: number;
+  shippingCharges: number;
+  closingFees: number;
+  otherMarketplaceCharges: number;
+  adjustments: number; // positive adds to settlement, negative deducts
+  tdsTcs: number;
+  netSettlement: number;
+  actualBankCredit: number;
+  difference: number; // actualBankCredit - netSettlement
+  paymentReference?: string;
+  remarks?: string;
+  source: RecordSource;
+  createdAt?: Timestamp | string | null;
+  updatedAt?: Timestamp | string | null;
 }
 
-export interface CostComponent {
+export interface AccountingAdjustment {
   id: string;
   ownerId: string;
-  productId: string;
-  sku: string;
-  purchaseCost: number;
-  packagingCost: number;
-  defaultAmazonFeePct?: number;
-  defaultFlipkartFeePct?: number;
-  defaultShippingCost?: number;
-  effectiveFrom?: string;
-  isDemo: boolean;
-  createdAt?: Timestamp | null;
-  updatedAt?: Timestamp | null;
-}
-
-export interface NotificationItem {
-  id: string;
-  ownerId: string;
-  type: NotificationType;
-  severity: 'info' | 'warning' | 'error';
-  title: string;
-  message: string;
-  read: boolean;
-  relatedId?: string;
-  isDemo: boolean;
-  createdAt?: Timestamp | null;
-}
-
-export interface IntegrationConfig {
-  id: string;
-  ownerId: string;
-  marketplace: Marketplace;
-  status: IntegrationStatus;
-  sellerId?: string;
-  lastSuccessfulSync?: string;
-  nextScheduledSync?: string;
-  pendingJobs: number;
-  failedJobs: number;
-  syncIntervalMinutes: number;
-  autoSyncEnabled: boolean;
-  lastError?: string;
-  createdAt?: Timestamp | null;
-  updatedAt?: Timestamp | null;
-}
-
-export interface SyncJob {
-  id: string;
-  ownerId: string;
-  marketplace: Marketplace;
-  jobType: 'Orders' | 'Inventory' | 'Returns' | 'Settlements' | 'Listings' | 'CSVImport';
-  status: 'Pending' | 'Running' | 'Completed' | 'Failed';
-  recordsProcessed: number;
-  recordsSkipped: number;
-  errorMessage?: string;
-  createdAt?: Timestamp | null;
-}
-
-export interface SyncLog {
-  id: string;
-  ownerId: string;
-  marketplace: Marketplace | 'System';
-  level: 'info' | 'warning' | 'error';
-  message: string;
-  details?: string;
-  createdAt?: Timestamp | null;
+  date: string; // YYYY-MM-DD
+  firmId: string;
+  sellerAccountId?: string;
+  type: 'Addition' | 'Deduction';
+  category: string;
+  amount: number;
+  reason: string;
+  notes?: string;
+  createdAt?: Timestamp | string | null;
+  updatedAt?: Timestamp | string | null;
 }
 
 export interface AppSettings {
   id?: string;
   ownerId: string;
   businessName: string;
-  businessLogoUrl?: string;
   adminName?: string;
   adminEmail?: string;
   currency: string;
   dateFormat: string;
-  defaultDashboardView: MarketplaceFilter;
-  inventorySafetyBuffer: number;
-  defaultAmazonFeePct: number;
-  defaultFlipkartFeePct: number;
-  defaultPackagingCost: number;
-  defaultShippingCost: number;
-  defaultReturnLossRate?: number;
-  gstRateDefault?: number;
-  tcsRateDefault?: number;
-  tdsRateDefault?: number;
-  updatedAt?: Timestamp | null;
+  timezone: string;
+  defaultAmazonCommissionPct: number;
+  defaultFlipkartCommissionPct: number;
+  defaultShippingCharge: number;
+  defaultOtherPlatformFee: number;
+  lowStockDefaultThreshold: number;
+  updatedAt?: Timestamp | string | null;
 }
 
-export interface ProfitBreakdown {
-  recognizedRevenue: number;
-  productCost: number;
-  marketplaceFees: number;
-  shippingCost: number;
-  packagingCost: number;
-  advertisingCost: number;
-  otherApplicableExpenses: number;
-  returnLoss: number;
-  estimatedProfit: number;
-  reconciledProfit: number;
-  reconciledRevenue: number;
-  reconciledOrderCount: number;
-  unreconciledOrderCount: number;
-  gstOutputLiability: number;
-  tcsCollected: number;
-  tdsDeducted: number;
-  inventoryPurchasesExcluded: number;
-  missingCostOrderCount: number;
-  missingCostSkus: string[];
-  isCostDataIncomplete: boolean;
+export interface ProfitLossStatement {
+  grossSales: number;
+  salesRefunds: number;
+  netSales: number;
+  grossCogs: number;
+  restockedInventoryRecovery: number;
+  netCogs: number;
+  grossProfit: number;
+  marketplaceCommission: number;
+  shippingCharges: number;
+  otherPlatformCharges: number;
+  returnShippingCharges: number;
+  totalMarketplaceCharges: number;
+  advertisingExpenses: number;
+  operatingExpenses: number;
+  operatingProfit: number;
+  otherExpenses: number;
+  damagedProductLoss: number;
+  adjustmentAdditions: number;
+  adjustmentDeductions: number;
+  netAdjustments: number;
+  finalNetProfit: number;
+  profitMarginPct: number;
+  productPurchaseOutlayExcluded: number;
+  totalSettlementReceived: number;
+  expectedSettlement: number;
+  pendingSettlement: number;
+  settlementBankDifference: number;
 }
 
-export interface MonthlyBusinessReport {
-  yearMonth: string;
-  marketplace: MarketplaceFilter;
+export interface DashboardKPIs {
   totalOrders: number;
-  totalSales: number;
+  newOrders: number;
+  shippedOrders: number;
   deliveredOrders: number;
-  pendingOrders: number;
   cancelledOrders: number;
-  totalReturns: number;
+  customerReturns: number;
+  rtoOrders: number;
+  grossSales: number;
+  netSales: number;
+  totalMarketplaceCharges: number;
+  totalProductCost: number;
+  totalExpenses: number;
+  totalSettlementReceived: number;
+  actualNetProfit: number;
+  profitMarginPct: number;
+}
+
+export interface MonthlyReportRow {
+  yearMonth: string; // YYYY-MM
+  monthLabel: string;
+  totalOrders: number;
+  deliveredOrders: number;
+  cancelledOrders: number;
   customerReturns: number;
   rtoOrders: number;
   totalUnitsSold: number;
-  totalProductCost: number;
+  grossSales: number;
+  refunds: number;
+  netSales: number;
   marketplaceFees: number;
-  shippingCharges: number;
-  packagingCost: number;
-  advertisingCost: number;
-  otherExpenses: number;
-  returnLoss: number;
-  estimatedProfit: number;
-  reconciledProfit: number;
-  gstOutput: number;
-  tcsAmount: number;
-  tdsAmount: number;
-  missingCostOrderCount: number;
+  productCost: number;
+  totalExpenses: number;
+  settlementReceived: number;
+  pendingSettlement: number;
+  netProfit: number;
+  netProfitMargin: number;
+}
+
+export interface DailyRegisterRow {
+  date: string;
+  firmId: string;
+  firmName: string;
+  marketplace: Marketplace;
+  sellerAccountId: string;
+  sellerAccountName: string;
+  newOrders: number;
+  shipped: number;
+  delivered: number;
+  cancelled: number;
+  customerReturns: number;
+  rto: number;
+  salesAmount: number;
+  expenses: number;
+  settlementReceived: number;
+  remarks: string;
+}
+
+export interface BusinessBackupPayload {
+  version: string;
+  exportedAtIST: string;
+  storageMode: StorageMode;
+  firms: Firm[];
+  sellerAccounts: SellerAccount[];
+  products: Product[];
+  stockMovements: StockMovement[];
+  orders: Order[];
+  returns: ReturnRecord[];
+  expenses: ExpenseRecord[];
+  settlements: SettlementRecord[];
+  accountingAdjustments: AccountingAdjustment[];
+  settings: AppSettings | null;
 }

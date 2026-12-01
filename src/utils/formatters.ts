@@ -1,5 +1,7 @@
 import type { DateRangeFilter, DateRangePreset } from '../types/models';
 
+export const APP_TIMEZONE = 'Asia/Kolkata';
+
 export function round2(value: number): number {
   if (!Number.isFinite(value)) return 0;
   return Math.round((value + Number.EPSILON) * 100) / 100;
@@ -37,6 +39,40 @@ export function formatPercent(value: number): string {
   return `${safe.toFixed(1)}%`;
 }
 
+/**
+ * Returns YYYY-MM-DD in Asia/Kolkata (IST).
+ */
+export function getTodayIST(): string {
+  return toISODateIST(new Date());
+}
+
+export function toISODateIST(date: Date): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: APP_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date);
+
+  const year = parts.find((p) => p.type === 'year')?.value ?? '2026';
+  const month = parts.find((p) => p.type === 'month')?.value ?? '01';
+  const day = parts.find((p) => p.type === 'day')?.value ?? '01';
+  return `${year}-${month}-${day}`;
+}
+
+export function getNowTimestampIST(): string {
+  return new Date().toLocaleString('en-IN', {
+    timeZone: APP_TIMEZONE,
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true,
+  });
+}
+
 export function toISODate(date: Date): string {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, '0');
@@ -44,70 +80,105 @@ export function toISODate(date: Date): string {
   return `${y}-${m}-${d}`;
 }
 
-export function formatDisplayDate(isoDate: string, pattern = 'DD MMM YYYY'): string {
+/**
+ * Formats ISO YYYY-MM-DD as DD-MM-YYYY by default (Indian accounting standard).
+ */
+export function formatDisplayDate(isoDate: string | undefined | null): string {
   if (!isoDate) return '—';
-  const parts = isoDate.slice(0, 10).split('-');
+  const clean = isoDate.slice(0, 10);
+  const parts = clean.split('-');
   if (parts.length !== 3) return isoDate;
-  const [y, m, d] = parts.map(Number);
+  const [y, m, d] = parts;
   if (!y || !m || !d) return isoDate;
-  const dt = new Date(y, m - 1, d);
-  if (Number.isNaN(dt.getTime())) return isoDate;
+  return `${d.padStart(2, '0')}-${m.padStart(2, '0')}-${y}`;
+}
 
-  if (pattern === 'DD/MM/YYYY') {
-    return `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}/${y}`;
+/**
+ * Parses common Indian / marketplace date formats into YYYY-MM-DD.
+ * Supports YYYY-MM-DD, DD-MM-YYYY, DD/MM/YYYY, ISO strings, and Excel numeric serial dates.
+ */
+export function parseFlexibleDateToISO(raw: unknown): string {
+  if (raw === null || raw === undefined || raw === '') return getTodayIST();
+
+  // Excel numeric date serial (days since 1899-12-30)
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 25000 && raw < 90000) {
+    const epoch = Date.UTC(1899, 11, 30);
+    const dt = new Date(epoch + Math.round(raw) * 86400000);
+    return toISODateIST(dt);
   }
-  if (pattern === 'YYYY-MM-DD') {
-    return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+
+  const str = String(raw).trim();
+  if (!str) return getTodayIST();
+
+  // Already YYYY-MM-DD or YYYY/MM/DD
+  const isoMatch = str.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (isoMatch) {
+    const [, y, m, d] = isoMatch;
+    return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
   }
-  return dt.toLocaleDateString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  });
+
+  // DD-MM-YYYY or DD/MM/YYYY
+  const dmyMatch = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+  if (dmyMatch) {
+    const [, d, m, y] = dmyMatch;
+    return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+  }
+
+  // Fallback JS Date parser (e.g. "25 Nov 2026" or ISO timestamp)
+  const parsed = new Date(str);
+  if (!Number.isNaN(parsed.getTime())) {
+    return toISODateIST(parsed);
+  }
+
+  return getTodayIST();
+}
+
+function addDaysToISO(iso: string, deltaDays: number): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(
+    dt.getUTCDate()
+  ).padStart(2, '0')}`;
 }
 
 export function getPresetDateRange(preset: DateRangePreset): { startDate: string; endDate: string } {
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const todayISO = getTodayIST();
+  const [y, m, d] = todayISO.split('-').map(Number);
 
   switch (preset) {
-    case 'today': {
-      const s = toISODate(today);
-      return { startDate: s, endDate: s };
-    }
+    case 'today':
+      return { startDate: todayISO, endDate: todayISO };
     case 'yesterday': {
-      const yest = new Date(today);
-      yest.setDate(today.getDate() - 1);
-      const s = toISODate(yest);
-      return { startDate: s, endDate: s };
+      const yest = addDaysToISO(todayISO, -1);
+      return { startDate: yest, endDate: yest };
     }
-    case 'last7': {
-      const start = new Date(today);
-      start.setDate(today.getDate() - 6);
-      return { startDate: toISODate(start), endDate: toISODate(today) };
-    }
-    case 'last30': {
-      const start = new Date(today);
-      start.setDate(today.getDate() - 29);
-      return { startDate: toISODate(start), endDate: toISODate(today) };
+    case 'thisWeek': {
+      // Monday-start Indian business week in IST
+      const utcDay = new Date(Date.UTC(y, m - 1, d)).getUTCDay(); // 0=Sun..6=Sat
+      const daysSinceMonday = utcDay === 0 ? 6 : utcDay - 1;
+      return { startDate: addDaysToISO(todayISO, -daysSinceMonday), endDate: todayISO };
     }
     case 'thisMonth': {
-      const start = new Date(today.getFullYear(), today.getMonth(), 1);
-      return { startDate: toISODate(start), endDate: toISODate(today) };
+      const start = `${y}-${String(m).padStart(2, '0')}-01`;
+      return { startDate: start, endDate: todayISO };
     }
-    case 'lastMonth': {
-      const start = new Date(today.getFullYear(), today.getMonth() - 1, 1);
-      const end = new Date(today.getFullYear(), today.getMonth(), 0);
-      return { startDate: toISODate(start), endDate: toISODate(end) };
+    case 'previousMonth': {
+      const prevYear = m === 1 ? y - 1 : y;
+      const prevMonth = m === 1 ? 12 : m - 1;
+      const lastDay = new Date(Date.UTC(prevYear, prevMonth, 0)).getUTCDate();
+      return {
+        startDate: `${prevYear}-${String(prevMonth).padStart(2, '0')}-01`,
+        endDate: `${prevYear}-${String(prevMonth).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`,
+      };
     }
     case 'all':
       return { startDate: '2020-01-01', endDate: '2099-12-31' };
     case 'custom':
-    default: {
-      const start = new Date(today);
-      start.setDate(today.getDate() - 29);
-      return { startDate: toISODate(start), endDate: toISODate(today) };
-    }
+    default:
+      return {
+        startDate: `${y}-${String(m).padStart(2, '0')}-01`,
+        endDate: todayISO,
+      };
   }
 }
 
@@ -132,8 +203,17 @@ export function toSafeDocId(raw: string): string {
 export function getMonthLabel(yearMonth: string): string {
   const [y, m] = yearMonth.split('-').map(Number);
   if (!y || !m) return yearMonth;
-  return new Date(y, m - 1, 1).toLocaleDateString('en-IN', {
+  return new Date(Date.UTC(y, m - 1, 15)).toLocaleDateString('en-IN', {
+    timeZone: APP_TIMEZONE,
     month: 'short',
     year: 'numeric',
   });
+}
+
+export function parseNumericValue(raw: unknown): number {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
+  if (raw === null || raw === undefined) return 0;
+  const cleaned = String(raw).replace(/[₹,\s]/g, '').trim();
+  const parsed = Number(cleaned);
+  return Number.isFinite(parsed) ? parsed : 0;
 }

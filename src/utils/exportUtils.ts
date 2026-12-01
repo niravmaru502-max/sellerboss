@@ -1,148 +1,135 @@
 import * as XLSX from 'xlsx';
-import { jsPDF } from 'jspdf';
+import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import type { MonthlyBusinessReport } from '../types/models';
-import { formatINR, getMonthLabel } from './formatters';
 
-export function exportRowsToExcel(
-  rows: Record<string, unknown>[],
-  fileName: string,
-  sheetName = 'Sheet1'
-): void {
-  const worksheet = XLSX.utils.json_to_sheet(rows);
-  const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, worksheet, sheetName);
-  XLSX.writeFile(workbook, `${fileName}.xlsx`);
-}
+export function exportToCSV(filename: string, rows: Record<string, unknown>[]): void {
+  if (!rows.length) return;
+  const headers = Object.keys(rows[0]);
+  const escapeCell = (val: unknown): string => {
+    const str = val === null || val === undefined ? '' : String(val);
+    if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  };
+  const csv = [
+    headers.map(escapeCell).join(','),
+    ...rows.map((row) => headers.map((h) => escapeCell(row[h])).join(',')),
+  ].join('\n');
 
-export function exportRowsToCSV(rows: Record<string, unknown>[], fileName: string): void {
-  const worksheet = XLSX.utils.json_to_sheet(rows);
-  const csv = XLSX.utils.sheet_to_csv(worksheet);
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `${fileName}.csv`;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  triggerDownload(blob, filename.endsWith('.csv') ? filename : `${filename}.csv`);
 }
 
-export async function parseSpreadsheetFile(file: File): Promise<Record<string, unknown>[]> {
-  const buffer = await file.arrayBuffer();
-  const workbook = XLSX.read(buffer, { type: 'array' });
-  const firstSheetName = workbook.SheetNames[0];
-  if (!firstSheetName) return [];
-  const sheet = workbook.Sheets[firstSheetName];
-  return XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
-}
-
-export function exportMonthlyReportToExcel(
-  yearMonth: string,
-  businessName: string,
-  combined: MonthlyBusinessReport,
-  amazon: MonthlyBusinessReport,
-  flipkart: MonthlyBusinessReport
+export function exportToExcel(
+  filename: string,
+  sheetName: string,
+  rows: Record<string, unknown>[]
 ): void {
-  const rows = [
-    { Metric: 'Total Orders', Combined: combined.totalOrders, Amazon: amazon.totalOrders, Flipkart: flipkart.totalOrders },
-    { Metric: 'Total Recognized Sales (INR)', Combined: combined.totalSales, Amazon: amazon.totalSales, Flipkart: flipkart.totalSales },
-    { Metric: 'Delivered Orders', Combined: combined.deliveredOrders, Amazon: amazon.deliveredOrders, Flipkart: flipkart.deliveredOrders },
-    { Metric: 'Pending / Active Orders', Combined: combined.pendingOrders, Amazon: amazon.pendingOrders, Flipkart: flipkart.pendingOrders },
-    { Metric: 'Cancelled Orders', Combined: combined.cancelledOrders, Amazon: amazon.cancelledOrders, Flipkart: flipkart.cancelledOrders },
-    { Metric: 'Total Returns (All)', Combined: combined.totalReturns, Amazon: amazon.totalReturns, Flipkart: flipkart.totalReturns },
-    { Metric: 'Customer Returns', Combined: combined.customerReturns, Amazon: amazon.customerReturns, Flipkart: flipkart.customerReturns },
-    { Metric: 'RTO Orders', Combined: combined.rtoOrders, Amazon: amazon.rtoOrders, Flipkart: flipkart.rtoOrders },
-    { Metric: 'Total Units Sold', Combined: combined.totalUnitsSold, Amazon: amazon.totalUnitsSold, Flipkart: flipkart.totalUnitsSold },
-    { Metric: 'Total Product Cost (INR)', Combined: combined.totalProductCost, Amazon: amazon.totalProductCost, Flipkart: flipkart.totalProductCost },
-    { Metric: 'Marketplace Fees (INR)', Combined: combined.marketplaceFees, Amazon: amazon.marketplaceFees, Flipkart: flipkart.marketplaceFees },
-    { Metric: 'Shipping Charges (INR)', Combined: combined.shippingCharges, Amazon: amazon.shippingCharges, Flipkart: flipkart.shippingCharges },
-    { Metric: 'Packaging Cost (INR)', Combined: combined.packagingCost, Amazon: amazon.packagingCost, Flipkart: flipkart.packagingCost },
-    { Metric: 'Advertising Cost (INR)', Combined: combined.advertisingCost, Amazon: amazon.advertisingCost, Flipkart: flipkart.advertisingCost },
-    { Metric: 'Other Operating Expenses (INR)', Combined: combined.otherExpenses, Amazon: amazon.otherExpenses, Flipkart: flipkart.otherExpenses },
-    { Metric: 'Return & RTO Loss (INR)', Combined: combined.returnLoss, Amazon: amazon.returnLoss, Flipkart: flipkart.returnLoss },
-    { Metric: 'Estimated Net Profit (INR)', Combined: combined.estimatedProfit, Amazon: amazon.estimatedProfit, Flipkart: flipkart.estimatedProfit },
-    { Metric: 'Reconciled Net Profit (INR)', Combined: combined.reconciledProfit, Amazon: amazon.reconciledProfit, Flipkart: flipkart.reconciledProfit },
-    { Metric: 'Output GST (INR)', Combined: combined.gstOutput, Amazon: amazon.gstOutput, Flipkart: flipkart.gstOutput },
-    { Metric: 'TCS Collected (INR)', Combined: combined.tcsAmount, Amazon: amazon.tcsAmount, Flipkart: flipkart.tcsAmount },
-    { Metric: 'TDS Deducted (INR)', Combined: combined.tdsAmount, Amazon: amazon.tdsAmount, Flipkart: flipkart.tdsAmount },
-  ];
-
-  const safeBusiness = businessName.replace(/[^a-zA-Z0-9_-]/g, '_');
-  exportRowsToExcel(rows, `${safeBusiness}_Monthly_Report_${yearMonth}`, `Report_${yearMonth}`);
+  const safeRows = rows.length ? rows : [{ Message: 'No records' }];
+  const ws = XLSX.utils.json_to_sheet(safeRows);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0, 31));
+  XLSX.writeFile(wb, filename.endsWith('.xlsx') ? filename : `${filename}.xlsx`);
 }
 
-export function exportMonthlyReportToPDF(
-  yearMonth: string,
-  businessName: string,
-  combined: MonthlyBusinessReport,
-  amazon: MonthlyBusinessReport,
-  flipkart: MonthlyBusinessReport
+export function exportMultiSheetExcel(
+  filename: string,
+  sheets: Array<{ name: string; rows: Record<string, unknown>[] }>
 ): void {
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
-  const monthLabel = getMonthLabel(yearMonth);
+  const wb = XLSX.utils.book_new();
+  for (const sheet of sheets) {
+    const safeRows = sheet.rows.length ? sheet.rows : [{ Info: 'No records' }];
+    const ws = XLSX.utils.json_to_sheet(safeRows);
+    XLSX.utils.book_append_sheet(wb, ws, sheet.name.slice(0, 31));
+  }
+  XLSX.writeFile(wb, filename.endsWith('.xlsx') ? filename : `${filename}.xlsx`);
+}
 
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(16);
-  doc.setTextColor(15, 23, 42);
-  doc.text(`${businessName} — Monthly Business Report`, 40, 48);
+export function exportToJSON(filename: string, payload: unknown): void {
+  const blob = new Blob([JSON.stringify(payload, null, 2)], {
+    type: 'application/json;charset=utf-8;',
+  });
+  triggerDownload(blob, filename.endsWith('.json') ? filename : `${filename}.json`);
+}
 
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(10);
-  doc.setTextColor(100, 116, 139);
-  doc.text(`Reporting Period: ${monthLabel} (${yearMonth})   |   Currency: INR`, 40, 66);
-
-  const fmt = (val: number) => formatINR(val).replace('₹', 'Rs. ');
-
-  const tableRows = [
-    ['Total Orders', String(combined.totalOrders), String(amazon.totalOrders), String(flipkart.totalOrders)],
-    ['Recognized Sales', fmt(combined.totalSales), fmt(amazon.totalSales), fmt(flipkart.totalSales)],
-    ['Delivered Orders', String(combined.deliveredOrders), String(amazon.deliveredOrders), String(flipkart.deliveredOrders)],
-    ['Pending / In-Progress', String(combined.pendingOrders), String(amazon.pendingOrders), String(flipkart.pendingOrders)],
-    ['Cancelled Orders', String(combined.cancelledOrders), String(amazon.cancelledOrders), String(flipkart.cancelledOrders)],
-    ['Total Returns (Customer + RTO)', String(combined.totalReturns), String(amazon.totalReturns), String(flipkart.totalReturns)],
-    ['RTO Orders', String(combined.rtoOrders), String(amazon.rtoOrders), String(flipkart.rtoOrders)],
-    ['Total Units Sold', String(combined.totalUnitsSold), String(amazon.totalUnitsSold), String(flipkart.totalUnitsSold)],
-    ['Total Product Cost (COGS)', fmt(combined.totalProductCost), fmt(amazon.totalProductCost), fmt(flipkart.totalProductCost)],
-    ['Marketplace Fees', fmt(combined.marketplaceFees), fmt(amazon.marketplaceFees), fmt(flipkart.marketplaceFees)],
-    ['Shipping Charges', fmt(combined.shippingCharges), fmt(amazon.shippingCharges), fmt(flipkart.shippingCharges)],
-    ['Packaging Cost', fmt(combined.packagingCost), fmt(amazon.packagingCost), fmt(flipkart.packagingCost)],
-    ['Advertising Cost', fmt(combined.advertisingCost), fmt(amazon.advertisingCost), fmt(flipkart.advertisingCost)],
-    ['Other Operating Expenses', fmt(combined.otherExpenses), fmt(amazon.otherExpenses), fmt(flipkart.otherExpenses)],
-    ['Return & RTO Loss', fmt(combined.returnLoss), fmt(amazon.returnLoss), fmt(flipkart.returnLoss)],
-    ['Estimated Net Profit', fmt(combined.estimatedProfit), fmt(amazon.estimatedProfit), fmt(flipkart.estimatedProfit)],
-    ['Reconciled Net Profit', fmt(combined.reconciledProfit), fmt(amazon.reconciledProfit), fmt(flipkart.reconciledProfit)],
-    ['Output GST (Tracked Separately)', fmt(combined.gstOutput), fmt(amazon.gstOutput), fmt(flipkart.gstOutput)],
-    ['TCS (Sec 52)', fmt(combined.tcsAmount), fmt(amazon.tcsAmount), fmt(flipkart.tcsAmount)],
-    ['TDS (Sec 194-O)', fmt(combined.tdsAmount), fmt(amazon.tdsAmount), fmt(flipkart.tdsAmount)],
-  ];
-
-  autoTable(doc, {
-    startY: 84,
-    head: [['Metric', 'Combined Business', 'Amazon India', 'Flipkart India']],
-    body: tableRows,
-    theme: 'grid',
-    headStyles: { fillColor: [15, 23, 42], textColor: 255, fontSize: 9 },
-    bodyStyles: { fontSize: 9, textColor: [30, 41, 59] },
-    columnStyles: {
-      1: { halign: 'right' },
-      2: { halign: 'right' },
-      3: { halign: 'right' },
-    },
-    styles: { cellPadding: 6 },
+export function exportTableToPDF(options: {
+  filename: string;
+  title: string;
+  subtitle?: string;
+  columns: string[];
+  rows: (string | number)[][];
+  orientation?: 'portrait' | 'landscape';
+}): void {
+  const doc = new jsPDF({
+    orientation: options.orientation || 'landscape',
+    unit: 'mm',
+    format: 'a4',
   });
 
-  const finalY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 680;
-  doc.setFontSize(8);
-  doc.setTextColor(100, 116, 139);
-  doc.text(
-    'Note: Estimated Profit uses configured cost and fee assumptions and may differ from final marketplace settlements. Inventory purchases are excluded from operating expenses to prevent double-counting with COGS.',
-    40,
-    Math.min(finalY + 24, 790),
-    { maxWidth: 515 }
-  );
+  doc.setFontSize(14);
+  doc.setTextColor(15, 23, 42);
+  doc.text(options.title, 12, 14);
 
-  const safeBusiness = businessName.replace(/[^a-zA-Z0-9_-]/g, '_');
-  doc.save(`${safeBusiness}_Monthly_Report_${yearMonth}.pdf`);
+  if (options.subtitle) {
+    doc.setFontSize(9);
+    doc.setTextColor(71, 85, 105);
+    doc.text(options.subtitle, 12, 20);
+  }
+
+  autoTable(doc, {
+    startY: options.subtitle ? 25 : 20,
+    head: [options.columns],
+    body: options.rows,
+    styles: {
+      fontSize: 7.5,
+      cellPadding: 2,
+      lineColor: [203, 213, 225],
+      lineWidth: 0.2,
+    },
+    headStyles: {
+      fillColor: [15, 23, 42],
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+    },
+    alternateRowStyles: {
+      fillColor: [248, 250, 252],
+    },
+    margin: { left: 10, right: 10 },
+  });
+
+  doc.save(options.filename.endsWith('.pdf') ? options.filename : `${options.filename}.pdf`);
+}
+
+export async function parseSpreadsheetFile(
+  file: File
+): Promise<{ headers: string[]; rows: Record<string, unknown>[] }> {
+  const buffer = await file.arrayBuffer();
+  const workbook = XLSX.read(buffer, { type: 'array' });
+  const firstSheet = workbook.SheetNames[0];
+  if (!firstSheet) {
+    return { headers: [], rows: [] };
+  }
+  const worksheet = workbook.Sheets[firstSheet];
+  const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(worksheet, {
+    defval: '',
+    raw: true,
+  });
+  const headerSet = new Set<string>();
+  rawRows.forEach((row) => Object.keys(row).forEach((k) => headerSet.add(k)));
+  return {
+    headers: Array.from(headerSet),
+    rows: rawRows,
+  };
+}
+
+function triggerDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 }

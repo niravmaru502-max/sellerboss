@@ -1,493 +1,432 @@
 import React, { useMemo, useState } from 'react';
+import { Download } from 'lucide-react';
+import { useBusinessData } from '../context/BusinessDataContext';
+import type { BusinessScopeFilter } from '../types/models';
+import { buildMonthlyReports, matchesScope } from '../utils/accountingEngine';
 import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Legend,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
-import { CheckCircle2, Download, FileText, Save } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
-import { useSellerData } from '../context/SellerDataContext';
-import {
-  formatCompactINR,
   formatIndianNumber,
   formatINR,
-  getMonthLabel,
+  formatPercent,
+  getTodayIST,
 } from '../utils/formatters';
-import { buildMonthlyReport } from '../utils/profitEngine';
-import {
-  exportMonthlyReportToExcel,
-  exportMonthlyReportToPDF,
-} from '../utils/exportUtils';
-import { saveMonthlySummarySnapshot } from '../services/firestoreServices';
+import { exportTableToPDF, exportToCSV, exportToExcel } from '../utils/exportUtils';
 
-const MONTHS = [
-  { value: '01', label: 'January' },
-  { value: '02', label: 'February' },
-  { value: '03', label: 'March' },
-  { value: '04', label: 'April' },
-  { value: '05', label: 'May' },
-  { value: '06', label: 'June' },
-  { value: '07', label: 'July' },
-  { value: '08', label: 'August' },
-  { value: '09', label: 'September' },
-  { value: '10', label: 'October' },
-  { value: '11', label: 'November' },
-  { value: '12', label: 'December' },
-];
+interface ReportPreset {
+  id: string;
+  label: string;
+  scope: BusinessScopeFilter;
+}
 
 export function MonthlyReports() {
-  const { user } = useAuth();
-  const { orders, returns, expenses, products, settings, demoMode } = useSellerData();
+  const {
+    firms,
+    sellerAccounts,
+    sellerAccountMap,
+    products,
+    orders,
+    returns,
+    expenses,
+    settlements,
+    adjustments,
+  } = useBusinessData();
 
-  const now = new Date();
-  const [selectedYear, setSelectedYear] = useState(String(now.getFullYear()));
-  const [selectedMonth, setSelectedMonth] = useState(String(now.getMonth() + 1).padStart(2, '0'));
-  const [savingSnapshot, setSavingSnapshot] = useState(false);
-  const [snapshotSavedMsg, setSnapshotSavedMsg] = useState<string | null>(null);
+  const presets = useMemo<ReportPreset[]>(() => {
+    const list: ReportPreset[] = [
+      {
+        id: 'ALL_COMBINED',
+        label: 'All Accounts & Both Firms Combined',
+        scope: { firmId: 'ALL', marketplace: 'All', sellerAccountId: 'ALL' },
+      },
+      {
+        id: 'AMAZON_COMBINED',
+        label: 'Amazon Combined (All Firms)',
+        scope: { firmId: 'ALL', marketplace: 'Amazon', sellerAccountId: 'ALL' },
+      },
+      {
+        id: 'FLIPKART_COMBINED',
+        label: 'Flipkart Combined (All Firms)',
+        scope: { firmId: 'ALL', marketplace: 'Flipkart', sellerAccountId: 'ALL' },
+      },
+    ];
 
-  const yearMonth = `${selectedYear}-${selectedMonth}`;
-
-  const yearOptions = useMemo(() => {
-    const years = new Set<string>([
-      String(now.getFullYear()),
-      String(now.getFullYear() - 1),
-      String(now.getFullYear() - 2),
-    ]);
-    orders.forEach((o) => years.add(o.orderDate.slice(0, 4)));
-    return Array.from(years).sort().reverse();
-  }, [orders, now]);
-
-  const combinedReport = useMemo(
-    () => buildMonthlyReport(yearMonth, 'Combined', orders, returns, expenses, products, settings),
-    [yearMonth, orders, returns, expenses, products, settings]
-  );
-
-  const amazonReport = useMemo(
-    () => buildMonthlyReport(yearMonth, 'Amazon', orders, returns, expenses, products, settings),
-    [yearMonth, orders, returns, expenses, products, settings]
-  );
-
-  const flipkartReport = useMemo(
-    () => buildMonthlyReport(yearMonth, 'Flipkart', orders, returns, expenses, products, settings),
-    [yearMonth, orders, returns, expenses, products, settings]
-  );
-
-  // 6-month trend comparison leading up to selected month
-  const sixMonthComparison = useMemo(() => {
-    const list: Array<{
-      month: string;
-      amazonSales: number;
-      flipkartSales: number;
-      combinedProfit: number;
-    }> = [];
-    const baseYear = Number(selectedYear);
-    const baseMonth = Number(selectedMonth) - 1;
-    for (let offset = 5; offset >= 0; offset--) {
-      const d = new Date(baseYear, baseMonth - offset, 1);
-      const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-      const amz = buildMonthlyReport(ym, 'Amazon', orders, returns, expenses, products, settings);
-      const fk = buildMonthlyReport(ym, 'Flipkart', orders, returns, expenses, products, settings);
-      const comb = buildMonthlyReport(ym, 'Combined', orders, returns, expenses, products, settings);
+    for (const f of firms) {
       list.push({
-        month: getMonthLabel(ym),
-        amazonSales: amz.totalSales,
-        flipkartSales: fk.totalSales,
-        combinedProfit: comb.estimatedProfit,
+        id: `FIRM_${f.id}`,
+        label: `Firm: ${f.name}`,
+        scope: { firmId: f.id, marketplace: 'All', sellerAccountId: 'ALL' },
       });
     }
-    return list;
-  }, [selectedYear, selectedMonth, orders, returns, expenses, products, settings]);
 
-  const handleSaveSnapshot = async () => {
-    if (!user) return;
-    setSavingSnapshot(true);
-    setSnapshotSavedMsg(null);
-    try {
-      await Promise.all([
-        saveMonthlySummarySnapshot(user.uid, combinedReport, demoMode),
-        saveMonthlySummarySnapshot(user.uid, amazonReport, demoMode),
-        saveMonthlySummarySnapshot(user.uid, flipkartReport, demoMode),
-      ]);
-      setSnapshotSavedMsg(`Saved ${getMonthLabel(yearMonth)} monthly summary snapshots to Firestore.`);
-    } finally {
-      setSavingSnapshot(false);
+    for (const acc of sellerAccounts) {
+      const f = firms.find((x) => x.id === acc.firmId);
+      list.push({
+        id: `ACC_${acc.id}`,
+        label: `${acc.accountName} (${f?.name || 'Firm'})`,
+        scope: { firmId: acc.firmId, marketplace: acc.marketplace, sellerAccountId: acc.id },
+      });
     }
-  };
 
-  const reportRows: Array<{
-    label: string;
-    combined: string;
-    amazon: string;
-    flipkart: string;
-    highlight?: 'profit' | 'subtotal';
-  }> = [
-    {
-      label: 'Total Orders',
-      combined: formatIndianNumber(combinedReport.totalOrders),
-      amazon: formatIndianNumber(amazonReport.totalOrders),
-      flipkart: formatIndianNumber(flipkartReport.totalOrders),
-    },
-    {
-      label: 'Total Recognized Sales',
-      combined: formatINR(combinedReport.totalSales),
-      amazon: formatINR(amazonReport.totalSales),
-      flipkart: formatINR(flipkartReport.totalSales),
-      highlight: 'subtotal',
-    },
-    {
-      label: 'Delivered Orders',
-      combined: formatIndianNumber(combinedReport.deliveredOrders),
-      amazon: formatIndianNumber(amazonReport.deliveredOrders),
-      flipkart: formatIndianNumber(flipkartReport.deliveredOrders),
-    },
-    {
-      label: 'Pending / Active Orders',
-      combined: formatIndianNumber(combinedReport.pendingOrders),
-      amazon: formatIndianNumber(amazonReport.pendingOrders),
-      flipkart: formatIndianNumber(flipkartReport.pendingOrders),
-    },
-    {
-      label: 'Cancelled Orders',
-      combined: formatIndianNumber(combinedReport.cancelledOrders),
-      amazon: formatIndianNumber(amazonReport.cancelledOrders),
-      flipkart: formatIndianNumber(flipkartReport.cancelledOrders),
-    },
-    {
-      label: 'Total Returns (Customer + RTO)',
-      combined: formatIndianNumber(combinedReport.totalReturns),
-      amazon: formatIndianNumber(amazonReport.totalReturns),
-      flipkart: formatIndianNumber(flipkartReport.totalReturns),
-    },
-    {
-      label: 'RTO Orders',
-      combined: formatIndianNumber(combinedReport.rtoOrders),
-      amazon: formatIndianNumber(amazonReport.rtoOrders),
-      flipkart: formatIndianNumber(flipkartReport.rtoOrders),
-    },
-    {
-      label: 'Total Units Sold',
-      combined: formatIndianNumber(combinedReport.totalUnitsSold),
-      amazon: formatIndianNumber(amazonReport.totalUnitsSold),
-      flipkart: formatIndianNumber(flipkartReport.totalUnitsSold),
-    },
-    {
-      label: 'Total Product Cost (COGS)',
-      combined: formatINR(combinedReport.totalProductCost),
-      amazon: formatINR(amazonReport.totalProductCost),
-      flipkart: formatINR(flipkartReport.totalProductCost),
-    },
-    {
-      label: 'Marketplace Fees',
-      combined: formatINR(combinedReport.marketplaceFees),
-      amazon: formatINR(amazonReport.marketplaceFees),
-      flipkart: formatINR(flipkartReport.marketplaceFees),
-    },
-    {
-      label: 'Shipping Charges',
-      combined: formatINR(combinedReport.shippingCharges),
-      amazon: formatINR(amazonReport.shippingCharges),
-      flipkart: formatINR(flipkartReport.shippingCharges),
-    },
-    {
-      label: 'Packaging Cost',
-      combined: formatINR(combinedReport.packagingCost),
-      amazon: formatINR(amazonReport.packagingCost),
-      flipkart: formatINR(flipkartReport.packagingCost),
-    },
-    {
-      label: 'Advertising Cost',
-      combined: formatINR(combinedReport.advertisingCost),
-      amazon: formatINR(amazonReport.advertisingCost),
-      flipkart: formatINR(flipkartReport.advertisingCost),
-    },
-    {
-      label: 'Other Operating Expenses',
-      combined: formatINR(combinedReport.otherExpenses),
-      amazon: formatINR(amazonReport.otherExpenses),
-      flipkart: formatINR(flipkartReport.otherExpenses),
-    },
-    {
-      label: 'Return & RTO Loss',
-      combined: formatINR(combinedReport.returnLoss),
-      amazon: formatINR(amazonReport.returnLoss),
-      flipkart: formatINR(flipkartReport.returnLoss),
-    },
-    {
-      label: 'Estimated Net Profit',
-      combined: formatINR(combinedReport.estimatedProfit),
-      amazon: formatINR(amazonReport.estimatedProfit),
-      flipkart: formatINR(flipkartReport.estimatedProfit),
-      highlight: 'profit',
-    },
-    {
-      label: 'Reconciled Net Profit',
-      combined: formatINR(combinedReport.reconciledProfit),
-      amazon: formatINR(amazonReport.reconciledProfit),
-      flipkart: formatINR(flipkartReport.reconciledProfit),
-      highlight: 'profit',
-    },
-  ];
+    return list;
+  }, [firms, sellerAccounts]);
+
+  const [selectedPresetId, setSelectedPresetId] = useState('ALL_COMBINED');
+  const activePreset = presets.find((p) => p.id === selectedPresetId) || presets[0];
+
+  const monthlyRows = useMemo(() => {
+    const sc = activePreset.scope;
+    return buildMonthlyReports({
+      orders: orders.filter((o) => matchesScope(o, sc, sellerAccountMap)),
+      returns: returns.filter((r) => matchesScope(r, sc, sellerAccountMap)),
+      expenses: expenses.filter((e) => matchesScope(e, sc, sellerAccountMap)),
+      settlements: settlements.filter((s) => matchesScope(s, sc, sellerAccountMap)),
+      adjustments: adjustments.filter((a) => matchesScope(a, sc, sellerAccountMap)),
+      products,
+    });
+  }, [
+    activePreset,
+    orders,
+    returns,
+    expenses,
+    settlements,
+    adjustments,
+    products,
+    sellerAccountMap,
+  ]);
+
+  const [compareMonthA, setCompareMonthA] = useState('');
+  const [compareMonthB, setCompareMonthB] = useState('');
+
+  const monthA = monthlyRows.find((m) => m.yearMonth === compareMonthA) || monthlyRows[0];
+  const monthB = monthlyRows.find((m) => m.yearMonth === compareMonthB) || monthlyRows[1];
+
+  const buildExportObjects = () =>
+    monthlyRows.map((m) => ({
+      Month: m.monthLabel,
+      'Total Orders': m.totalOrders,
+      Delivered: m.deliveredOrders,
+      Cancelled: m.cancelledOrders,
+      'Customer Returns': m.customerReturns,
+      'RTO Orders': m.rtoOrders,
+      'Units Sold': m.totalUnitsSold,
+      'Gross Sales (INR)': m.grossSales,
+      'Refunds (INR)': m.refunds,
+      'Net Sales (INR)': m.netSales,
+      'Marketplace Fees (INR)': m.marketplaceFees,
+      'Product Cost (INR)': m.productCost,
+      'Total Expenses (INR)': m.totalExpenses,
+      'Settlement Received (INR)': m.settlementReceived,
+      'Pending Settlement (INR)': m.pendingSettlement,
+      'Net Profit (INR)': m.netProfit,
+      'Profit Margin %': `${m.netProfitMargin.toFixed(1)}%`,
+    }));
+
+  const handleExportPDF = () => {
+    exportTableToPDF({
+      filename: `monthly_report_${getTodayIST()}.pdf`,
+      title: `Monthly Business Report — ${activePreset.label}`,
+      subtitle: `Generated on ${getTodayIST()} (IST)`,
+      columns: [
+        'Month',
+        'Orders',
+        'Deliv.',
+        'Ret',
+        'RTO',
+        'Gross',
+        'Refunds',
+        'Net Sales',
+        'Fees',
+        'COGS',
+        'Expenses',
+        'Settled',
+        'Net Profit',
+        'Margin',
+      ],
+      rows: monthlyRows.map((m) => [
+        m.monthLabel,
+        m.totalOrders,
+        m.deliveredOrders,
+        m.customerReturns,
+        m.rtoOrders,
+        formatINR(m.grossSales, false),
+        formatINR(m.refunds, false),
+        formatINR(m.netSales, false),
+        formatINR(m.marketplaceFees, false),
+        formatINR(m.productCost, false),
+        formatINR(m.totalExpenses, false),
+        formatINR(m.settlementReceived, false),
+        formatINR(m.netProfit, false),
+        formatPercent(m.netProfitMargin),
+      ]),
+      orientation: 'landscape',
+    });
+  };
 
   return (
     <div className="space-y-6">
-      {/* Month & Year Picker + Export Actions */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-3">
+      {/* Scope Selector Bar */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <label className="block text-[11px] font-medium text-slate-500 mb-1">Month</label>
-            <select
-              value={selectedMonth}
-              onChange={(e) => setSelectedMonth(e.target.value)}
-              className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white font-medium text-slate-900"
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+              Report Scope Selector
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Switch instantly between Individual Firms, Individual Seller Accounts, Marketplace
+              Combined, or All Business Combined
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => exportToCSV(`monthly_report_${getTodayIST()}.csv`, buildExportObjects())}
+              disabled={monthlyRows.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-300 dark:border-slate-700 rounded-lg disabled:opacity-40"
             >
-              {MONTHS.map((m) => (
-                <option key={m.value} value={m.value}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="block text-[11px] font-medium text-slate-500 mb-1">Year</label>
-            <select
-              value={selectedYear}
-              onChange={(e) => setSelectedYear(e.target.value)}
-              className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white font-medium text-slate-900"
+              <Download className="w-3.5 h-3.5" /> CSV
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                exportToExcel(
+                  `monthly_report_${getTodayIST()}.xlsx`,
+                  'Monthly_Report',
+                  buildExportObjects()
+                )
+              }
+              disabled={monthlyRows.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-300 dark:border-slate-700 rounded-lg disabled:opacity-40"
             >
-              {yearOptions.map((y) => (
-                <option key={y} value={y}>
-                  {y}
-                </option>
-              ))}
-            </select>
+              <Download className="w-3.5 h-3.5" /> Excel
+            </button>
+            <button
+              type="button"
+              onClick={handleExportPDF}
+              disabled={monthlyRows.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-40"
+            >
+              <Download className="w-3.5 h-3.5" /> PDF
+            </button>
           </div>
-          <div className="pt-4 text-xs text-slate-500">
-            Reporting Period: <strong className="text-slate-900">{getMonthLabel(yearMonth)}</strong>
-          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void handleSaveSnapshot()}
-            disabled={savingSnapshot}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap"
-          >
-            <Save className="w-3.5 h-3.5" />
-            {savingSnapshot ? 'Saving...' : 'Save Snapshot'}
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              exportMonthlyReportToExcel(
-                yearMonth,
-                settings.businessName || 'Seller_Dashboard',
-                combinedReport,
-                amazonReport,
-                flipkartReport
-              )
-            }
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Download Excel
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              exportMonthlyReportToPDF(
-                yearMonth,
-                settings.businessName || 'Seller Dashboard',
-                combinedReport,
-                amazonReport,
-                flipkartReport
-              )
-            }
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg whitespace-nowrap"
-          >
-            <FileText className="w-3.5 h-3.5" />
-            Download PDF
-          </button>
+        <div className="flex flex-wrap gap-1.5">
+          {presets.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => setSelectedPresetId(p.id)}
+              className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                selectedPresetId === p.id
+                  ? 'bg-slate-900 dark:bg-blue-600 text-white border-slate-900 dark:border-blue-600'
+                  : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
+              }`}
+            >
+              {p.label}
+            </button>
+          ))}
         </div>
       </div>
 
-      {snapshotSavedMsg && (
-        <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-4 py-2.5 text-xs text-emerald-800 flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span>{snapshotSavedMsg}</span>
+      {/* Automatic Monthly Business Report Table (All 16 Metrics) */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+            Monthly Business Report — {activePreset.label}
+          </h3>
+          <span className="text-xs text-slate-500">{monthlyRows.length} active month(s)</span>
         </div>
-      )}
 
-      {/* Top 3 Marketplace Summary Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <ReportHeadlineCard
-          title="Combined Business"
-          sales={combinedReport.totalSales}
-          orders={combinedReport.totalOrders}
-          estimatedProfit={combinedReport.estimatedProfit}
-          reconciledProfit={combinedReport.reconciledProfit}
-        />
-        <ReportHeadlineCard
-          title="Amazon India"
-          sales={amazonReport.totalSales}
-          orders={amazonReport.totalOrders}
-          estimatedProfit={amazonReport.estimatedProfit}
-          reconciledProfit={amazonReport.reconciledProfit}
-        />
-        <ReportHeadlineCard
-          title="Flipkart India"
-          sales={flipkartReport.totalSales}
-          orders={flipkartReport.totalOrders}
-          estimatedProfit={flipkartReport.estimatedProfit}
-          reconciledProfit={flipkartReport.reconciledProfit}
-        />
-      </div>
-
-      {/* 6-Month Comparison Chart */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5">
-        <h2 className="text-sm font-semibold text-slate-900">
-          6-Month Marketplace Sales & Profit Comparison
-        </h2>
-        <p className="text-xs text-slate-500 mt-0.5 mb-4">
-          Amazon vs Flipkart monthly sales alongside Combined Estimated Profit
-        </p>
-        <div className="h-72">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={sixMonthComparison}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
-              <XAxis dataKey="month" tick={{ fontSize: 11, fill: '#64748B' }} />
-              <YAxis
-                tickFormatter={(v) => formatCompactINR(Number(v))}
-                tick={{ fontSize: 11, fill: '#64748B' }}
-                width={62}
-              />
-              <Tooltip
-                formatter={(v) => formatINR(Number(v ?? 0))}
-                contentStyle={{ borderRadius: 8, border: '1px solid #E2E8F0', fontSize: 12 }}
-              />
-              <Legend wrapperStyle={{ fontSize: 12 }} />
-              <Bar dataKey="amazonSales" name="Amazon Sales" fill="#0F172A" radius={[4, 4, 0, 0]} />
-              <Bar
-                dataKey="flipkartSales"
-                name="Flipkart Sales"
-                fill="#2563EB"
-                radius={[4, 4, 0, 0]}
-              />
-              <Bar
-                dataKey="combinedProfit"
-                name="Combined Est. Profit"
-                fill="#16A34A"
-                radius={[4, 4, 0, 0]}
-              />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
-      </div>
-
-      {/* Full Side-by-Side Monthly Business Statement Table */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200">
-          <h2 className="text-sm font-semibold text-slate-900">
-            Monthly Performance Statement — {getMonthLabel(yearMonth)}
-          </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Side-by-side breakdown across Combined Business, Amazon India, and Flipkart India
-          </p>
-        </div>
         <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-500">
-                <th className="text-left px-5 py-3">Business Metric</th>
-                <th className="text-right px-5 py-3">Combined Business</th>
-                <th className="text-right px-5 py-3">Amazon India</th>
-                <th className="text-right px-5 py-3">Flipkart India</th>
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300">
+              <tr>
+                <th className="px-3 py-3 font-semibold whitespace-nowrap">Month</th>
+                <th className="px-3 py-3 font-semibold text-right">Orders</th>
+                <th className="px-3 py-3 font-semibold text-right">Deliv.</th>
+                <th className="px-3 py-3 font-semibold text-right">Canc.</th>
+                <th className="px-3 py-3 font-semibold text-right">Ret.</th>
+                <th className="px-3 py-3 font-semibold text-right">RTO</th>
+                <th className="px-3 py-3 font-semibold text-right">Units</th>
+                <th className="px-3 py-3 font-semibold text-right whitespace-nowrap">Gross Sales</th>
+                <th className="px-3 py-3 font-semibold text-right">Refunds</th>
+                <th className="px-3 py-3 font-semibold text-right whitespace-nowrap">Net Sales</th>
+                <th className="px-3 py-3 font-semibold text-right">Fees</th>
+                <th className="px-3 py-3 font-semibold text-right">COGS</th>
+                <th className="px-3 py-3 font-semibold text-right">Expenses</th>
+                <th className="px-3 py-3 font-semibold text-right">Settled</th>
+                <th className="px-3 py-3 font-semibold text-right">Pending</th>
+                <th className="px-3 py-3 font-semibold text-right whitespace-nowrap">Net Profit</th>
+                <th className="px-3 py-3 font-semibold text-right">Margin</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
-              {reportRows.map((row) => (
-                <tr
-                  key={row.label}
-                  className={
-                    row.highlight === 'profit'
-                      ? 'bg-slate-50 font-semibold'
-                      : row.highlight === 'subtotal'
-                        ? 'bg-blue-50/30 font-medium'
-                        : 'hover:bg-slate-50/60'
-                  }
-                >
-                  <td className="px-5 py-3 text-slate-800">{row.label}</td>
-                  <td className="px-5 py-3 text-right font-mono tabular-nums text-slate-900">
-                    {row.combined}
-                  </td>
-                  <td className="px-5 py-3 text-right font-mono tabular-nums text-slate-700">
-                    {row.amazon}
-                  </td>
-                  <td className="px-5 py-3 text-right font-mono tabular-nums text-slate-700">
-                    {row.flipkart}
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {monthlyRows.length === 0 ? (
+                <tr>
+                  <td colSpan={17} className="px-6 py-12 text-center text-sm text-slate-500">
+                    No monthly data available for {activePreset.label}. Enter orders, expenses, or
+                    settlements to generate automatic monthly reports.
                   </td>
                 </tr>
-              ))}
+              ) : (
+                monthlyRows.map((m) => (
+                  <tr key={m.yearMonth} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                    <td className="px-3 py-3 font-semibold text-slate-900 dark:text-white whitespace-nowrap">
+                      {m.monthLabel}
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono tabular-nums">
+                      {formatIndianNumber(m.totalOrders)}
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                      {formatIndianNumber(m.deliveredOrders)}
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-400">
+                      {formatIndianNumber(m.cancelledOrders)}
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono tabular-nums text-amber-600 dark:text-amber-400">
+                      {formatIndianNumber(m.customerReturns)}
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono tabular-nums text-red-600 dark:text-red-400">
+                      {formatIndianNumber(m.rtoOrders)}
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono tabular-nums">
+                      {formatIndianNumber(m.totalUnitsSold)}
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono tabular-nums">
+                      {formatINR(m.grossSales, false)}
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono tabular-nums text-red-600 dark:text-red-400">
+                      {formatINR(m.refunds, false)}
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono font-medium tabular-nums text-blue-600 dark:text-blue-400">
+                      {formatINR(m.netSales, false)}
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono tabular-nums">
+                      {formatINR(m.marketplaceFees, false)}
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono tabular-nums">
+                      {formatINR(m.productCost, false)}
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono tabular-nums">
+                      {formatINR(m.totalExpenses, false)}
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                      {formatINR(m.settlementReceived, false)}
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono tabular-nums text-amber-600 dark:text-amber-400">
+                      {formatINR(m.pendingSettlement, false)}
+                    </td>
+                    <td
+                      className={`px-3 py-3 text-right font-mono font-bold tabular-nums ${
+                        m.netProfit >= 0
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-red-600 dark:text-red-400'
+                      }`}
+                    >
+                      {formatINR(m.netProfit, false)}
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono tabular-nums">
+                      {formatPercent(m.netProfitMargin)}
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
-        <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 text-xs text-slate-500">
-          Note: General business expenses (such as warehouse labour, software, or shared packaging)
-          are included in Combined Business totals and excluded from single-marketplace sub-reports.
-          Estimated profit may differ from final marketplace settlements.
-        </div>
       </div>
-    </div>
-  );
-}
 
-function ReportHeadlineCard({
-  title,
-  sales,
-  orders,
-  estimatedProfit,
-  reconciledProfit,
-}: {
-  title: string;
-  sales: number;
-  orders: number;
-  estimatedProfit: number;
-  reconciledProfit: number;
-}) {
-  return (
-    <div className="bg-white border border-slate-200 rounded-xl p-5">
-      <div className="flex items-center justify-between">
-        <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
-        <span className="text-xs text-slate-500 tabular-nums">{orders} orders</span>
-      </div>
-      <p className="text-2xl font-bold text-slate-900 mt-3 tabular-nums">{formatINR(sales)}</p>
-      <div className="mt-4 pt-3 border-t border-slate-100 grid grid-cols-2 gap-3 text-xs">
-        <div>
-          <span className="text-slate-500 block">Estimated Profit</span>
-          <span
-            className={`font-mono font-semibold tabular-nums ${
-              estimatedProfit >= 0 ? 'text-emerald-700' : 'text-red-600'
-            }`}
-          >
-            {formatINR(estimatedProfit)}
-          </span>
+      {/* Month-to-Month Comparison */}
+      {monthlyRows.length >= 2 && monthA && monthB && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                Month-to-Month Comparison
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Compare two months side by side for {activePreset.label}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 text-xs">
+              <select
+                value={monthA.yearMonth}
+                onChange={(e) => setCompareMonthA(e.target.value)}
+                className="px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+              >
+                {monthlyRows.map((m) => (
+                  <option key={m.yearMonth} value={m.yearMonth}>
+                    {m.monthLabel}
+                  </option>
+                ))}
+              </select>
+              <span className="text-slate-400">vs</span>
+              <select
+                value={monthB.yearMonth}
+                onChange={(e) => setCompareMonthB(e.target.value)}
+                className="px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+              >
+                {monthlyRows.map((m) => (
+                  <option key={m.yearMonth} value={m.yearMonth}>
+                    {m.monthLabel}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300">
+                <tr>
+                  <th className="px-4 py-3 font-semibold">Metric</th>
+                  <th className="px-4 py-3 font-semibold text-right">{monthA.monthLabel}</th>
+                  <th className="px-4 py-3 font-semibold text-right">{monthB.monthLabel}</th>
+                  <th className="px-4 py-3 font-semibold text-right">Change</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {(
+                  [
+                    ['Total Orders', monthA.totalOrders, monthB.totalOrders, 'count'],
+                    ['Delivered Orders', monthA.deliveredOrders, monthB.deliveredOrders, 'count'],
+                    ['Gross Sales', monthA.grossSales, monthB.grossSales, 'inr'],
+                    ['Net Sales', monthA.netSales, monthB.netSales, 'inr'],
+                    ['Marketplace Fees', monthA.marketplaceFees, monthB.marketplaceFees, 'inr'],
+                    ['Total Expenses', monthA.totalExpenses, monthB.totalExpenses, 'inr'],
+                    ['Settlement Received', monthA.settlementReceived, monthB.settlementReceived, 'inr'],
+                    ['Net Profit', monthA.netProfit, monthB.netProfit, 'inr'],
+                  ] as const
+                ).map(([label, valA, valB, kind]) => {
+                  const diff = valA - valB;
+                  const pct = valB !== 0 ? (diff / Math.abs(valB)) * 100 : 0;
+                  const fmt = (n: number) =>
+                    kind === 'inr' ? formatINR(n, false) : formatIndianNumber(n);
+                  return (
+                    <tr key={label}>
+                      <td className="px-4 py-2.5 font-medium text-slate-800 dark:text-slate-200">
+                        {label}
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-mono tabular-nums">{fmt(valA)}</td>
+                      <td className="px-4 py-2.5 text-right font-mono tabular-nums">{fmt(valB)}</td>
+                      <td
+                        className={`px-4 py-2.5 text-right font-mono font-semibold tabular-nums ${
+                          diff >= 0
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-red-600 dark:text-red-400'
+                        }`}
+                      >
+                        {diff >= 0 ? '+' : ''}
+                        {fmt(diff)} ({pct >= 0 ? '+' : ''}
+                        {pct.toFixed(1)}%)
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
-        <div>
-          <span className="text-slate-500 block">Reconciled Profit</span>
-          <span
-            className={`font-mono font-semibold tabular-nums ${
-              reconciledProfit >= 0 ? 'text-slate-900' : 'text-red-600'
-            }`}
-          >
-            {formatINR(reconciledProfit)}
-          </span>
-        </div>
-      </div>
+      )}
     </div>
   );
 }

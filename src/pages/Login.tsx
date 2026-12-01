@@ -9,6 +9,7 @@ import {
   Copy,
   Check,
   ExternalLink,
+  HardDrive,
 } from 'lucide-react';
 import {
   BOOTSTRAPPED_ADMIN_EMAIL,
@@ -20,7 +21,7 @@ import { firebaseProjectInfo } from '../firebase/firebase';
 import { useAuth } from '../context/AuthContext';
 
 export function Login() {
-  const { authError, authErrorType, user, logout, retryAuth } = useAuth();
+  const { authError, authErrorType, user, logout, retryAuth, enterLocalMode } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -44,7 +45,7 @@ export function Login() {
       const msg = err instanceof Error ? err.message : 'Sign-in failed.';
       if (msg.includes('operation-not-allowed')) {
         setError(
-          'Email/Password sign-in is not yet enabled in Firebase Console. Sign in with Google below or enable Email/Password under Firebase Console > Authentication > Sign-in method.'
+          'Email/Password sign-in is not yet enabled in Firebase Console. Sign in with Google below or use Local Workspace (IndexedDB).'
         );
       } else if (msg.includes('invalid-credential') || msg.includes('wrong-password')) {
         setError('Invalid email or password.');
@@ -72,10 +73,10 @@ export function Login() {
         const host = typeof window !== 'undefined' ? window.location.hostname : '';
         setUnauthorizedDomain(host || 'your-current-domain');
         setError(
-          `This domain (${host || 'current host'}) is not in Firebase Authentication Authorized Domains.`
+          `This domain (${host || 'current host'}) is not yet added to Firebase Authorized Domains.`
         );
       } else if (code === 'auth/popup-blocked' || msg.includes('auth/popup-blocked')) {
-        setError('Sign-in popup was blocked by your browser. Allow popups for this site and try again.');
+        setError('Sign-in popup was blocked by your browser. Allow popups or use Local Workspace.');
       } else if (
         code === 'auth/popup-closed-by-user' ||
         code === 'auth/cancelled-popup-request'
@@ -89,6 +90,18 @@ export function Login() {
     }
   };
 
+  const handleLocalWorkspace = async () => {
+    setError(null);
+    setSubmitting(true);
+    try {
+      await enterLocalMode();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not start local IndexedDB workspace.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleCopyDomain = async () => {
     if (!unauthorizedDomain) return;
     try {
@@ -96,7 +109,7 @@ export function Login() {
       setCopiedDomain(true);
       setTimeout(() => setCopiedDomain(false), 2000);
     } catch {
-      // Clipboard may be unavailable in restricted contexts
+      // Clipboard may be unavailable
     }
   };
 
@@ -120,24 +133,25 @@ export function Login() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row">
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col lg:flex-row">
       {/* Left Brand Panel */}
       <div className="lg:w-5/12 bg-[#0F172A] text-white p-8 lg:p-14 flex flex-col justify-between">
         <div>
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-lg bg-blue-600 flex items-center justify-center font-bold text-sm">
-              SD
+              SB
             </div>
-            <span className="text-lg font-semibold tracking-tight">Seller Dashboard</span>
+            <span className="text-lg font-semibold tracking-tight">Seller Books</span>
           </div>
 
           <div className="mt-12 lg:mt-20 max-w-md">
             <h1 className="text-2xl lg:text-3xl font-bold tracking-tight leading-snug text-white">
-              Amazon India & Flipkart business analytics in one clear workspace.
+              Multi-Firm Indian E-Commerce Accounting & Management
             </h1>
             <p className="mt-4 text-sm text-slate-300 leading-relaxed">
-              Track orders, customer returns, RTO shipments, multi-location inventory, expenses,
-              automatic profit calculations, and monthly reports with real-time Firestore sync.
+              Manage 2 business firms and 4 seller accounts (Amazon & Flipkart) with real
+              accounting, duplicate-safe orders, Returns & RTO, stock movements, settlement
+              reconciliation, P&L statements, and printable A4 registers.
             </p>
           </div>
         </div>
@@ -145,21 +159,21 @@ export function Login() {
         <div className="mt-12 pt-6 border-t border-slate-800 space-y-2 text-xs text-slate-400">
           <div className="flex items-center gap-2 text-slate-300 font-medium">
             <ShieldCheck className="w-4 h-4 text-blue-400 shrink-0" />
-            Single-Admin Protected Workspace
+            Cloud Firestore + Persistent Local IndexedDB Support
           </div>
           <p>
-            Public signups are disabled. Access is restricted strictly to authorized admin accounts
-            enforced by Firebase Security Rules.
+            Sign in with Firebase Cloud for multi-device sync, or use Local Workspace (IndexedDB)
+            for instant offline persistent storage on this browser with full JSON backup & restore.
           </p>
         </div>
       </div>
 
       {/* Right Auth Panel */}
       <div className="flex-1 flex items-center justify-center p-6 lg:p-12">
-        <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-8 shadow-sm">
+        <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 shadow-sm">
           {user && authError ? (
             <div className="space-y-4">
-              <div className="p-4 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700 flex items-start gap-3">
+              <div className="p-4 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-sm text-red-700 dark:text-red-300 flex items-start gap-3">
                 <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
                 <div className="min-w-0">
                   <p className="font-semibold">
@@ -168,7 +182,7 @@ export function Login() {
                       : 'Unauthorized Account'}
                   </p>
                   <p className="mt-1 break-words text-xs leading-relaxed">{authError}</p>
-                  <p className="mt-2 text-xs text-red-600">
+                  <p className="mt-2 text-xs text-red-600 dark:text-red-400">
                     Signed in as: {user.email}. Expected authorized admin ({BOOTSTRAPPED_ADMIN_EMAIL} or registered UID in <code className="font-mono">/admins</code>).
                   </p>
                 </div>
@@ -184,8 +198,16 @@ export function Login() {
               )}
               <button
                 type="button"
+                onClick={() => void handleLocalWorkspace()}
+                className="w-full py-2.5 px-4 text-sm font-medium text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors flex items-center justify-center gap-2"
+              >
+                <HardDrive className="w-4 h-4" />
+                Continue in Local Workspace (IndexedDB)
+              </button>
+              <button
+                type="button"
                 onClick={() => void logout()}
-                className="w-full py-2.5 px-4 text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors"
+                className="w-full py-2.5 px-4 text-sm font-medium text-white bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 rounded-lg transition-colors"
               >
                 Sign out and switch account
               </button>
@@ -199,26 +221,26 @@ export function Login() {
                   setError(null);
                   setResetSent(false);
                 }}
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 mb-6"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 mb-6"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 Back to Sign In
               </button>
 
-              <h2 className="text-xl font-semibold text-slate-900">Reset Admin Password</h2>
-              <p className="text-sm text-slate-500 mt-1">
-                Enter your registered admin email to receive a Firebase password reset link.
+              <h2 className="text-xl font-semibold text-slate-900 dark:text-white">Reset Password</h2>
+              <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                Enter your registered admin email to receive a password reset link.
               </p>
 
               {error && (
-                <div className="mt-4 p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 flex items-start gap-2">
+                <div className="mt-4 p-3 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>{error}</span>
                 </div>
               )}
 
               {resetSent && (
-                <div className="mt-4 p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-700 flex items-start gap-2">
+                <div className="mt-4 p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 text-xs text-emerald-700 dark:text-emerald-300 flex items-start gap-2">
                   <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>Password reset link sent to {email}. Check your inbox.</span>
                 </div>
@@ -226,7 +248,7 @@ export function Login() {
 
               <form onSubmit={handlePasswordReset} className="mt-6 space-y-4">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
                     Admin Email
                   </label>
                   <input
@@ -234,8 +256,8 @@ export function Login() {
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="admin@yourstore.in"
-                    className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                    placeholder="admin@yourbusiness.in"
+                    className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
                   />
                 </div>
                 <button
@@ -249,34 +271,34 @@ export function Login() {
             </div>
           ) : (
             <div>
-              <h2 className="text-xl font-semibold text-slate-900">Admin Sign In</h2>
-              <p className="text-sm text-slate-500 mt-1">
-                Sign in to access your Amazon India & Flipkart dashboard.
+              <h2 className="text-xl font-semibold text-slate-900 dark:text-white">Sign In</h2>
+              <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                Access your 2-firm, 4-account accounting workspace.
               </p>
 
               {(error || authError) && (
-                <div className="mt-4 p-3.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 space-y-2.5">
+                <div className="mt-4 p-3.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 space-y-2.5">
                   <div className="flex items-start gap-2">
                     <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                     <span className="font-medium leading-relaxed">{error || authError}</span>
                   </div>
                   {unauthorizedDomain && (
-                    <div className="pl-6 space-y-2 text-red-800">
+                    <div className="pl-6 space-y-2">
                       <p className="leading-relaxed">
-                        Add this exact domain in{' '}
+                        Add this domain in{' '}
                         <span className="font-semibold">
                           Firebase Console → Authentication → Settings → Authorized domains
                         </span>
-                        :
+                        , or use Local Workspace below:
                       </p>
                       <div className="flex items-center gap-2">
-                        <code className="flex-1 px-2.5 py-1.5 rounded bg-white border border-red-200 font-mono text-[11px] text-slate-800 truncate">
+                        <code className="flex-1 px-2.5 py-1.5 rounded bg-white dark:bg-slate-900 border border-red-200 dark:border-red-800 font-mono text-[11px] text-slate-800 dark:text-slate-200 truncate">
                           {unauthorizedDomain}
                         </code>
                         <button
                           type="button"
                           onClick={() => void handleCopyDomain()}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-white border border-red-200 hover:bg-red-100 text-[11px] font-medium text-red-800 shrink-0 transition-colors"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-white dark:bg-slate-900 border border-red-200 dark:border-red-800 hover:bg-red-100 text-[11px] font-medium shrink-0"
                         >
                           {copiedDomain ? (
                             <>
@@ -295,7 +317,7 @@ export function Login() {
                         href={`https://console.firebase.google.com/project/${firebaseProjectInfo.projectId}/authentication/settings`}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-700 hover:text-blue-800 underline"
+                        className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-700 dark:text-blue-400 underline"
                       >
                         Open Firebase Authorized Domains ({firebaseProjectInfo.projectId})
                         <ExternalLink className="w-3 h-3" />
@@ -309,7 +331,7 @@ export function Login() {
                 type="button"
                 onClick={handleGoogleLogin}
                 disabled={submitting}
-                className="mt-6 w-full py-2.5 px-4 text-sm font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg transition-colors flex items-center justify-center gap-2.5"
+                className="mt-6 w-full py-2.5 px-4 text-sm font-medium text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 rounded-lg transition-colors flex items-center justify-center gap-2.5"
               >
                 <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
                   <path
@@ -329,21 +351,33 @@ export function Login() {
                     d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
                   />
                 </svg>
-                Continue with Google (Admin)
+                Continue with Google (Cloud Firestore)
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleLocalWorkspace()}
+                disabled={submitting}
+                className="mt-3 w-full py-2.5 px-4 text-sm font-medium text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-900 hover:bg-blue-100 dark:hover:bg-blue-900/50 disabled:opacity-50 rounded-lg transition-colors flex items-center justify-center gap-2"
+              >
+                <HardDrive className="w-4 h-4" />
+                Open Local Workspace (Persistent IndexedDB)
               </button>
 
               <div className="relative my-6">
                 <div className="absolute inset-0 flex items-center">
-                  <div className="w-full border-t border-slate-200" />
+                  <div className="w-full border-t border-slate-200 dark:border-slate-800" />
                 </div>
                 <div className="relative flex justify-center text-xs">
-                  <span className="px-3 bg-white text-slate-400">or sign in with email</span>
+                  <span className="px-3 bg-white dark:bg-slate-900 text-slate-400">
+                    or sign in with email
+                  </span>
                 </div>
               </div>
 
               <form onSubmit={handleEmailLogin} className="space-y-4">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
                     Email Address
                   </label>
                   <div className="relative">
@@ -353,22 +387,24 @@ export function Login() {
                       required
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      placeholder="admin@yourstore.in"
-                      className="w-full pl-9 pr-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                      placeholder="admin@yourbusiness.in"
+                      className="w-full pl-9 pr-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
                     />
                   </div>
                 </div>
 
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
-                    <label className="text-xs font-medium text-slate-700">Password</label>
+                    <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                      Password
+                    </label>
                     <button
                       type="button"
                       onClick={() => {
                         setResetMode(true);
                         setError(null);
                       }}
-                      className="text-xs font-medium text-blue-600 hover:text-blue-700"
+                      className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
                     >
                       Forgot password?
                     </button>
@@ -381,7 +417,7 @@ export function Login() {
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="Enter your password"
-                      className="w-full pl-9 pr-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                      className="w-full pl-9 pr-3.5 py-2.5 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
                     />
                   </div>
                 </div>
@@ -394,11 +430,6 @@ export function Login() {
                   {submitting ? 'Signing in...' : 'Sign In'}
                 </button>
               </form>
-
-              <p className="mt-6 text-xs text-slate-500 leading-relaxed">
-                Admin accounts are provisioned directly in Firebase Authentication. Email/Password
-                login requires enabling the Email/Password provider in Firebase Console.
-              </p>
             </div>
           )}
         </div>

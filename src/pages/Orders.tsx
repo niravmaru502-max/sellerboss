@@ -1,262 +1,279 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Download,
   Edit2,
-  Eye,
+  History,
   Plus,
   Search,
   Trash2,
-  Upload,
-  ChevronLeft,
-  ChevronRight,
 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
-import { useSellerData } from '../context/SellerDataContext';
-import type {
-  Marketplace,
-  Order,
-  OrderStatus,
-  PaymentStatus,
-  SettlementStatus,
+import { useBusinessData } from '../context/BusinessDataContext';
+import {
+  createOrderDuplicateSafe,
+  deleteOrderRecord,
+  updateOrderRecord,
+} from '../services/dataStore';
+import {
+  ORDER_STATUSES,
+  PAYMENT_STATUSES,
+  type Marketplace,
+  type Order,
+  type OrderStatus,
+  type PaymentStatus,
 } from '../types/models';
 import {
   formatDisplayDate,
   formatIndianNumber,
   formatINR,
+  getTodayIST,
   round2,
-  toISODate,
 } from '../utils/formatters';
-import {
-  createOrderDuplicateSafe,
-  deleteOrder,
-  logSyncImportJob,
-  updateOrder,
-} from '../services/firestoreServices';
-import { exportRowsToCSV, exportRowsToExcel, parseSpreadsheetFile } from '../utils/exportUtils';
+import { exportToCSV, exportToExcel } from '../utils/exportUtils';
 import { Modal } from '../components/common/Modal';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 
-const STATUS_FILTERS: Array<'All' | OrderStatus> = [
-  'All',
-  'Pending',
-  'Processing',
-  'Shipped',
-  'Delivered',
-  'Cancelled',
-  'Returned',
-  'RTO',
-];
+interface OrderFormState {
+  orderDate: string;
+  orderId: string;
+  sellerAccountId: string;
+  productId: string;
+  productName: string;
+  sku: string;
+  quantity: string;
+  sellingPrice: string;
+  productPurchaseCost: string;
+  shippingCharge: string;
+  marketplaceCommission: string;
+  otherPlatformFees: string;
+  orderStatus: OrderStatus;
+  paymentStatus: PaymentStatus;
+  remarks: string;
+  autoDeductStock: boolean;
+}
 
-const PAYMENT_STATUSES: PaymentStatus[] = ['Pending', 'Paid', 'Settled', 'Refunded', 'COD'];
-const SETTLEMENT_STATUSES: SettlementStatus[] = ['Unreconciled', 'Reconciled', 'Mismatch'];
-const PAGE_SIZE = 15;
+const PAGE_SIZE = 20;
 
 export function Orders() {
-  const { user } = useAuth();
   const {
-    filteredOrders,
+    dataCtx,
+    firms,
+    sellerAccounts,
     products,
-    inventory,
+    filteredOrders,
+    firmMap,
+    sellerAccountMap,
     settings,
-    marketplace,
-    setMarketplace,
-    demoMode,
-  } = useSellerData();
+    refreshData,
+  } = useBusinessData();
 
-  const [statusFilter, setStatusFilter] = useState<'All' | OrderStatus>('All');
   const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | OrderStatus>('ALL');
+  const [sourceFilter, setSourceFilter] = useState<'ALL' | 'manual' | 'imported'>('ALL');
   const [page, setPage] = useState(1);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
-  const [viewingOrder, setViewingOrder] = useState<Order | null>(null);
-  const [deletingOrder, setDeletingOrder] = useState<Order | null>(null);
+  const [historyOrder, setHistoryOrder] = useState<Order | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Order | null>(null);
+  const [statusModalOrder, setStatusModalOrder] = useState<Order | null>(null);
+  const [nextStatusValue, setNextStatusValue] = useState<OrderStatus>('Shipped');
+  const [statusNote, setStatusNote] = useState('');
 
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const [importFeedback, setImportFeedback] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
 
-  // Order form state
-  const [form, setForm] = useState({
+  const defaultAccount = sellerAccounts[0];
+
+  const [form, setForm] = useState<OrderFormState>({
+    orderDate: getTodayIST(),
     orderId: '',
-    marketplace: 'Amazon' as Marketplace,
-    orderDate: toISODate(new Date()),
+    sellerAccountId: defaultAccount?.id || '',
     productId: '',
     productName: '',
     sku: '',
-    quantity: 1,
-    sellingPrice: 0,
-    orderStatus: 'Pending' as OrderStatus,
-    paymentStatus: 'Paid' as PaymentStatus,
-    customerState: '',
-    marketplaceFee: '',
-    shippingCharge: '',
-    packagingCost: '',
-    productCostSnapshot: '',
-    settlementStatus: 'Unreconciled' as SettlementStatus,
-    settledAmount: '',
-    deductStock: true,
+    quantity: '1',
+    sellingPrice: '',
+    productPurchaseCost: '',
+    shippingCharge: String(settings.defaultShippingCharge || 65),
+    marketplaceCommission: '',
+    otherPlatformFees: String(settings.defaultOtherPlatformFee || 15),
+    orderStatus: 'New',
+    paymentStatus: 'Pending',
+    remarks: '',
+    autoDeductStock: true,
   });
 
-  const matchingOrders = useMemo(() => {
+  const visibleOrders = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return filteredOrders.filter((o) => {
-      if (statusFilter !== 'All' && o.orderStatus !== statusFilter) return false;
-      if (q) {
-        const hit =
-          o.orderId.toLowerCase().includes(q) ||
-          o.sku.toLowerCase().includes(q) ||
-          o.productName.toLowerCase().includes(q);
-        if (!hit) return false;
-      }
-      return true;
+      if (statusFilter !== 'ALL' && o.orderStatus !== statusFilter) return false;
+      if (sourceFilter !== 'ALL' && o.source !== sourceFilter) return false;
+      if (!q) return true;
+      return (
+        o.orderId.toLowerCase().includes(q) ||
+        o.sku.toLowerCase().includes(q) ||
+        o.productName.toLowerCase().includes(q) ||
+        o.sellerAccountName.toLowerCase().includes(q) ||
+        o.firmName.toLowerCase().includes(q)
+      );
     });
-  }, [filteredOrders, statusFilter, searchQuery]);
+  }, [filteredOrders, searchQuery, statusFilter, sourceFilter]);
 
-  const totalPages = Math.max(1, Math.ceil(matchingOrders.length / PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(visibleOrders.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
-  const paginatedOrders = useMemo(() => {
-    const start = (safePage - 1) * PAGE_SIZE;
-    return matchingOrders.slice(start, start + PAGE_SIZE);
-  }, [matchingOrders, safePage]);
+  const paginatedOrders = visibleOrders.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
   const openAddModal = () => {
+    const acc = sellerAccounts[0];
     setEditingOrder(null);
     setFormError(null);
-    const defaultMp: Marketplace = marketplace === 'Flipkart' ? 'Flipkart' : 'Amazon';
     setForm({
+      orderDate: getTodayIST(),
       orderId: '',
-      marketplace: defaultMp,
-      orderDate: toISODate(new Date()),
+      sellerAccountId: acc?.id || '',
       productId: '',
       productName: '',
       sku: '',
-      quantity: 1,
-      sellingPrice: 0,
-      orderStatus: 'Pending',
-      paymentStatus: 'Paid',
-      customerState: '',
-      marketplaceFee: '',
-      shippingCharge: String(settings.defaultShippingCost),
-      packagingCost: String(settings.defaultPackagingCost),
-      productCostSnapshot: '',
-      settlementStatus: 'Unreconciled',
-      settledAmount: '',
-      deductStock: true,
+      quantity: '1',
+      sellingPrice: '',
+      productPurchaseCost: '',
+      shippingCharge: String(acc?.defaultShippingCharge ?? settings.defaultShippingCharge ?? 65),
+      marketplaceCommission: '',
+      otherPlatformFees: String(settings.defaultOtherPlatformFee ?? 15),
+      orderStatus: 'New',
+      paymentStatus: 'Pending',
+      remarks: '',
+      autoDeductStock: true,
     });
     setModalOpen(true);
   };
 
-  const openEditModal = (order: Order) => {
-    setEditingOrder(order);
+  const openEditModal = (o: Order) => {
+    setEditingOrder(o);
     setFormError(null);
     setForm({
-      orderId: order.orderId,
-      marketplace: order.marketplace,
-      orderDate: order.orderDate,
-      productId: order.productId || '',
-      productName: order.productName,
-      sku: order.sku,
-      quantity: order.quantity,
-      sellingPrice: order.sellingPrice,
-      orderStatus: order.orderStatus,
-      paymentStatus: order.paymentStatus,
-      customerState: order.customerState || '',
-      marketplaceFee: order.marketplaceFee !== undefined ? String(order.marketplaceFee) : '',
-      shippingCharge: order.shippingCharge !== undefined ? String(order.shippingCharge) : '',
-      packagingCost: order.packagingCost !== undefined ? String(order.packagingCost) : '',
-      productCostSnapshot:
-        order.productCostSnapshot !== undefined ? String(order.productCostSnapshot) : '',
-      settlementStatus: order.settlementStatus || 'Unreconciled',
-      settledAmount: order.settledAmount !== undefined ? String(order.settledAmount) : '',
-      deductStock: false,
+      orderDate: o.orderDate,
+      orderId: o.orderId,
+      sellerAccountId: o.sellerAccountId,
+      productId: o.productId || '',
+      productName: o.productName,
+      sku: o.sku,
+      quantity: String(o.quantity),
+      sellingPrice: String(o.sellingPrice),
+      productPurchaseCost: String(o.productPurchaseCost),
+      shippingCharge: String(o.shippingCharge),
+      marketplaceCommission: String(o.marketplaceCommission),
+      otherPlatformFees: String(o.otherPlatformFees),
+      orderStatus: o.orderStatus,
+      paymentStatus: o.paymentStatus,
+      remarks: o.remarks || '',
+      autoDeductStock: false,
     });
     setModalOpen(true);
   };
 
-  const handleSelectProduct = (productId: string) => {
-    const prod = products.find((p) => p.id === productId);
+  const handleSelectProduct = (prodId: string) => {
+    const prod = products.find((p) => p.id === prodId);
     if (!prod) {
       setForm((prev) => ({ ...prev, productId: '' }));
       return;
     }
-    const price = form.marketplace === 'Amazon' ? prod.amazonPrice : prod.flipkartPrice;
-    const feePct =
-      form.marketplace === 'Amazon'
-        ? settings.defaultAmazonFeePct
-        : settings.defaultFlipkartFeePct;
-    const total = round2(price * form.quantity);
+    const qty = Math.max(1, Number(form.quantity) || 1);
+    const acc = sellerAccountMap.get(form.sellerAccountId);
+    const commPct = acc?.defaultCommissionPct ?? 15;
+    const totalSale = prod.sellingPrice * qty;
     setForm((prev) => ({
       ...prev,
       productId: prod.id,
       productName: prod.name,
       sku: prod.sku,
-      sellingPrice: price,
-      productCostSnapshot: String(prod.purchasePrice),
-      marketplaceFee: String(round2((total * feePct) / 100)),
+      sellingPrice: String(prod.sellingPrice),
+      productPurchaseCost: String(round2(prod.purchasePrice * qty)),
+      marketplaceCommission: String(round2((totalSale * commPct) / 100)),
     }));
   };
 
-  const handleSaveOrder = async (e: React.FormEvent) => {
+  const handleAccountChange = (accId: string) => {
+    const acc = sellerAccountMap.get(accId);
+    const qty = Math.max(1, Number(form.quantity) || 1);
+    const sp = Number(form.sellingPrice) || 0;
+    const commPct = acc?.defaultCommissionPct ?? 15;
+    setForm((prev) => ({
+      ...prev,
+      sellerAccountId: accId,
+      shippingCharge: acc ? String(acc.defaultShippingCharge) : prev.shippingCharge,
+      marketplaceCommission: sp > 0 ? String(round2((sp * qty * commPct) / 100)) : prev.marketplaceCommission,
+    }));
+  };
+
+  const handleSubmitOrder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) return;
     setFormError(null);
 
+    const acc = sellerAccountMap.get(form.sellerAccountId);
+    if (!acc) {
+      setFormError('Select a valid Seller Account.');
+      return;
+    }
+    const firm = firmMap.get(acc.firmId);
     if (!form.orderId.trim() || !form.productName.trim() || !form.sku.trim()) {
       setFormError('Order ID, Product Name, and SKU are required.');
       return;
     }
-    if (form.quantity <= 0 || form.sellingPrice < 0) {
-      setFormError('Quantity must be at least 1 and Selling Price cannot be negative.');
-      return;
-    }
+
+    const quantity = Math.max(1, Math.round(Number(form.quantity) || 1));
+    const sellingPrice = round2(Math.max(0, Number(form.sellingPrice) || 0));
+    const matchedProduct =
+      products.find((p) => p.id === form.productId) ||
+      products.find((p) => p.sku.toUpperCase() === form.sku.trim().toUpperCase());
 
     setSaving(true);
     try {
-      const totalAmount = round2(form.sellingPrice * form.quantity);
       const payload = {
-        orderId: form.orderId.trim(),
-        marketplace: form.marketplace,
         orderDate: form.orderDate,
-        productId: form.productId,
+        orderId: form.orderId.trim(),
+        marketplace: acc.marketplace as Marketplace,
+        firmId: acc.firmId,
+        firmName: firm?.name || 'Firm',
+        sellerAccountId: acc.id,
+        sellerAccountName: acc.accountName,
+        productId: matchedProduct?.id || '',
         productName: form.productName.trim(),
         sku: form.sku.trim().toUpperCase(),
-        quantity: Number(form.quantity),
-        sellingPrice: Number(form.sellingPrice),
-        totalAmount,
+        quantity,
+        sellingPrice,
+        productPurchaseCost: round2(Math.max(0, Number(form.productPurchaseCost) || 0)),
+        shippingCharge: round2(Math.max(0, Number(form.shippingCharge) || 0)),
+        marketplaceCommission: round2(Math.max(0, Number(form.marketplaceCommission) || 0)),
+        otherPlatformFees: round2(Math.max(0, Number(form.otherPlatformFees) || 0)),
         orderStatus: form.orderStatus,
         paymentStatus: form.paymentStatus,
-        customerState: form.customerState.trim(),
-        marketplaceFee: form.marketplaceFee !== '' ? Number(form.marketplaceFee) : undefined,
-        shippingCharge: form.shippingCharge !== '' ? Number(form.shippingCharge) : undefined,
-        packagingCost: form.packagingCost !== '' ? Number(form.packagingCost) : undefined,
-        productCostSnapshot:
-          form.productCostSnapshot !== '' ? Number(form.productCostSnapshot) : undefined,
-        settlementStatus: form.settlementStatus,
-        settledAmount: form.settledAmount !== '' ? Number(form.settledAmount) : undefined,
+        remarks: form.remarks.trim(),
+        source: 'manual' as const,
       };
 
       if (editingOrder) {
-        await updateOrder(editingOrder.id, payload);
+        await updateOrderRecord(dataCtx, editingOrder, payload, 'Edited order details');
+        setFeedback(`Updated order ${editingOrder.orderId}.`);
       } else {
-        const matchedInv = inventory.find(
-          (i) => i.sku.toLowerCase() === payload.sku.toLowerCase()
+        const res = await createOrderDuplicateSafe(
+          dataCtx,
+          payload,
+          matchedProduct,
+          form.autoDeductStock
         );
-        const result = await createOrderDuplicateSafe(user.uid, payload, {
-          deductStock: form.deductStock,
-          inventoryRecord: matchedInv,
-          isDemo: demoMode,
-        });
-        if (!result.created) {
+        if (res.duplicate) {
           setFormError(
-            `Duplicate blocked: ${payload.marketplace} order "${payload.orderId}" already exists.`
+            `Duplicate prevented: Order "${form.orderId.trim()}" already exists for ${acc.marketplace} (${acc.accountName}). Edit the existing order to update its status.`
           );
           setSaving(false);
           return;
         }
+        setFeedback(`Saved order ${payload.orderId}.`);
       }
 
+      await refreshData();
       setModalOpen(false);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Failed to save order.');
@@ -265,228 +282,90 @@ export function Orders() {
     }
   };
 
-  const handleDeleteOrder = async () => {
-    if (!deletingOrder) return;
+  const handleStatusUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!statusModalOrder) return;
     setSaving(true);
     try {
-      await deleteOrder(deletingOrder.id);
-      setDeletingOrder(null);
+      await updateOrderRecord(
+        dataCtx,
+        statusModalOrder,
+        { orderStatus: nextStatusValue },
+        statusNote.trim() || `Status changed to ${nextStatusValue}`
+      );
+      await refreshData();
+      setFeedback(`Order ${statusModalOrder.orderId} moved to ${nextStatusValue} (history recorded).`);
+      setStatusModalOrder(null);
+      setStatusNote('');
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Failed to update status.');
     } finally {
       setSaving(false);
     }
   };
 
-  const handleImportSpreadsheet = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !user) return;
-    setImportFeedback(null);
-
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setSaving(true);
     try {
-      const rows = await parseSpreadsheetFile(file);
-      if (rows.length === 0) {
-        setImportFeedback('No rows found in uploaded file.');
-        return;
-      }
-
-      let imported = 0;
-      let skipped = 0;
-
-      for (const row of rows) {
-        const rawOrderId = String(
-          row['Order ID'] || row['orderId'] || row['order_id'] || ''
-        ).trim();
-        const rawMp = String(row['Marketplace'] || row['marketplace'] || 'Amazon').trim();
-        const mp: Marketplace = rawMp.toLowerCase().includes('flipkart') ? 'Flipkart' : 'Amazon';
-        const sku = String(row['SKU'] || row['sku'] || '').trim().toUpperCase();
-        const productName = String(
-          row['Product Name'] || row['productName'] || row['Product'] || sku
-        ).trim();
-        const orderDate = String(
-          row['Order Date'] || row['orderDate'] || toISODate(new Date())
-        ).slice(0, 10);
-        const qty = Math.max(1, Number(row['Quantity'] || row['quantity'] || 1));
-        const price = Math.max(0, Number(row['Selling Price'] || row['sellingPrice'] || 0));
-        const total = Number(row['Total Amount'] || row['totalAmount'] || round2(price * qty));
-        const rawStatus = String(row['Order Status'] || row['orderStatus'] || 'Pending').trim();
-        const validStatuses: OrderStatus[] = [
-          'Pending',
-          'Processing',
-          'Shipped',
-          'Delivered',
-          'Cancelled',
-          'Returned',
-          'RTO',
-        ];
-        const status: OrderStatus = validStatuses.includes(rawStatus as OrderStatus)
-          ? (rawStatus as OrderStatus)
-          : 'Pending';
-        const rawPay = String(row['Payment Status'] || row['paymentStatus'] || 'Paid').trim();
-        const payStatus: PaymentStatus = PAYMENT_STATUSES.includes(rawPay as PaymentStatus)
-          ? (rawPay as PaymentStatus)
-          : 'Paid';
-
-        if (!rawOrderId || !sku) {
-          skipped++;
-          continue;
-        }
-
-        const matchedProd = products.find((p) => p.sku.toLowerCase() === sku.toLowerCase());
-        const matchedInv = inventory.find((i) => i.sku.toLowerCase() === sku.toLowerCase());
-
-        const res = await createOrderDuplicateSafe(
-          user.uid,
-          {
-            orderId: rawOrderId,
-            marketplace: mp,
-            orderDate,
-            productId: matchedProd?.id || '',
-            productName: productName || matchedProd?.name || sku,
-            sku,
-            quantity: qty,
-            sellingPrice: price,
-            totalAmount: total,
-            orderStatus: status,
-            paymentStatus: payStatus,
-            productCostSnapshot: matchedProd?.purchasePrice,
-          },
-          {
-            deductStock: true,
-            inventoryRecord: matchedInv,
-            isDemo: demoMode,
-          }
-        );
-
-        if (res.created) imported++;
-        else skipped++;
-      }
-
-      await logSyncImportJob(
-        user.uid,
-        marketplace === 'Flipkart' ? 'Flipkart' : 'Amazon',
-        'CSVImport',
-        imported,
-        skipped,
-        'Completed',
-        `Imported orders from ${file.name}`
-      );
-      setImportFeedback(
-        `Import complete: ${imported} new order(s) added, ${skipped} duplicate/invalid row(s) skipped safely.`
-      );
+      await deleteOrderRecord(dataCtx, deleteTarget.id);
+      await refreshData();
+      setFeedback(`Deleted order ${deleteTarget.orderId}.`);
+      setDeleteTarget(null);
     } catch (err) {
-      setImportFeedback(
-        `Import failed: ${err instanceof Error ? err.message : 'Invalid file format.'}`
-      );
+      setFeedback(err instanceof Error ? err.message : 'Failed to delete order.');
     } finally {
-      if (fileInputRef.current) fileInputRef.current.value = '';
+      setSaving(false);
     }
   };
 
   const buildExportRows = () =>
-    matchingOrders.map((o) => ({
+    visibleOrders.map((o) => ({
+      'Order Date': formatDisplayDate(o.orderDate),
       'Order ID': o.orderId,
       Marketplace: o.marketplace,
-      'Order Date': o.orderDate,
+      Firm: o.firmName,
+      'Seller Account': o.sellerAccountName,
       'Product Name': o.productName,
       SKU: o.sku,
       Quantity: o.quantity,
-      'Selling Price': o.sellingPrice,
-      'Total Amount': o.totalAmount,
+      'Selling Price (INR)': o.sellingPrice,
+      'Total Amount (INR)': o.totalAmount,
+      'Purchase Cost (INR)': o.productPurchaseCost,
+      'Shipping Charge (INR)': o.shippingCharge,
+      'Commission (INR)': o.marketplaceCommission,
+      'Other Fees (INR)': o.otherPlatformFees,
       'Order Status': o.orderStatus,
       'Payment Status': o.paymentStatus,
-      'Settlement Status': o.settlementStatus || 'Unreconciled',
-      'Settled Amount': o.settledAmount ?? '',
+      Source: o.source === 'imported' ? 'Imported' : 'Manual',
+      Remarks: o.remarks || '',
     }));
 
-  const statusTextColor = (status: OrderStatus) => {
-    switch (status) {
+  const statusTextColor = (s: OrderStatus) => {
+    switch (s) {
       case 'Delivered':
-        return 'text-emerald-700';
-      case 'Cancelled':
-      case 'RTO':
-        return 'text-red-600';
-      case 'Returned':
-        return 'text-amber-700';
+        return 'text-emerald-600 dark:text-emerald-400 font-semibold';
       case 'Shipped':
-      case 'Processing':
-        return 'text-blue-600';
-      default:
-        return 'text-slate-600';
+      case 'Packed':
+      case 'Confirmed':
+        return 'text-blue-600 dark:text-blue-400 font-medium';
+      case 'New':
+        return 'text-slate-800 dark:text-slate-200 font-medium';
+      case 'Customer Returned':
+        return 'text-amber-600 dark:text-amber-400 font-semibold';
+      case 'RTO':
+        return 'text-red-600 dark:text-red-400 font-semibold';
+      case 'Cancelled':
+        return 'text-slate-400 line-through';
     }
   };
 
   return (
     <div className="space-y-5">
-      {/* Action Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <p className="text-sm text-slate-600">
-            Showing <span className="font-semibold text-slate-900 tabular-nums">{matchingOrders.length}</span>{' '}
-            order(s) for <span className="font-medium text-slate-900">{marketplace}</span>
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".csv,.xlsx,.xls"
-            onChange={handleImportSpreadsheet}
-            className="hidden"
-          />
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            Import CSV/Excel
-          </button>
-          <button
-            type="button"
-            onClick={() => exportRowsToCSV(buildExportRows(), `orders_${marketplace}`)}
-            disabled={matchingOrders.length === 0}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Export CSV
-          </button>
-          <button
-            type="button"
-            onClick={() => exportRowsToExcel(buildExportRows(), `orders_${marketplace}`, 'Orders')}
-            disabled={matchingOrders.length === 0}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Export Excel
-          </button>
-          <button
-            type="button"
-            onClick={openAddModal}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap"
-          >
-            <Plus className="w-4 h-4" />
-            Add Order
-          </button>
-        </div>
-      </div>
-
-      {importFeedback && (
-        <div className="bg-blue-50 border border-blue-200 rounded-lg px-4 py-2.5 text-xs text-blue-900 flex items-center justify-between gap-2">
-          <span>{importFeedback}</span>
-          <button
-            type="button"
-            onClick={() => setImportFeedback(null)}
-            className="text-blue-700 font-medium hover:underline"
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      {/* Search & Status Filters */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-        <div className="flex flex-col sm:flex-row gap-3">
-          <div className="relative flex-1">
+      {/* Toolbar */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5 flex-1">
+          <div className="relative flex-1 min-w-[220px] max-w-sm">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -495,249 +374,334 @@ export function Orders() {
                 setSearchQuery(e.target.value);
                 setPage(1);
               }}
-              placeholder="Search Order ID, SKU, or Product Name..."
-              className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+              placeholder="Search Order ID, SKU, Product..."
+              className="w-full pl-9 pr-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600"
             />
           </div>
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start">
-            {(['Combined', 'Amazon', 'Flipkart'] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => {
-                  setMarketplace(m);
-                  setPage(1);
-                }}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                  marketplace === m
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {m === 'Combined' ? 'All' : m}
-              </button>
+
+          <select
+            value={statusFilter}
+            onChange={(e) => {
+              setStatusFilter(e.target.value as 'ALL' | OrderStatus);
+              setPage(1);
+            }}
+            aria-label="Filter by order status"
+            className="px-3 py-2 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100"
+          >
+            <option value="ALL">All Statuses</option>
+            {ORDER_STATUSES.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
             ))}
-          </div>
+          </select>
+
+          <select
+            value={sourceFilter}
+            onChange={(e) => {
+              setSourceFilter(e.target.value as 'ALL' | 'manual' | 'imported');
+              setPage(1);
+            }}
+            aria-label="Filter by record source"
+            className="px-3 py-2 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100"
+          >
+            <option value="ALL">Manual & Imported</option>
+            <option value="manual">Manual Entries</option>
+            <option value="imported">Imported Records</option>
+          </select>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {STATUS_FILTERS.map((st) => (
-            <button
-              key={st}
-              type="button"
-              onClick={() => {
-                setStatusFilter(st);
-                setPage(1);
-              }}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                statusFilter === st
-                  ? 'bg-slate-900 text-white'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-              }`}
-            >
-              {st}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => exportToCSV(`orders_${getTodayIST()}.csv`, buildExportRows())}
+            disabled={visibleOrders.length === 0}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 rounded-lg whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            CSV
+          </button>
+          <button
+            type="button"
+            onClick={() => exportToExcel(`orders_${getTodayIST()}.xlsx`, 'Orders', buildExportRows())}
+            disabled={visibleOrders.length === 0}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 rounded-lg whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Excel
+          </button>
+          <button
+            type="button"
+            onClick={openAddModal}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            Add Order
+          </button>
         </div>
       </div>
 
+      {feedback && (
+        <div className="px-4 py-2.5 rounded-lg bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-900 text-xs text-blue-800 dark:text-blue-200 flex items-center justify-between">
+          <span>{feedback}</span>
+          <button type="button" onClick={() => setFeedback(null)} className="font-semibold underline">
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Orders Table */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        {paginatedOrders.length === 0 ? (
-          <div className="p-12 text-center">
-            <p className="text-sm font-medium text-slate-900">No matching orders found</p>
-            <p className="text-xs text-slate-500 mt-1">
-              Add an order manually, import a marketplace CSV/Excel sheet, or adjust your filters.
-            </p>
-            <button
-              type="button"
-              onClick={openAddModal}
-              className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
-            >
-              <Plus className="w-4 h-4" />
-              Add First Order
-            </button>
-          </div>
-        ) : (
-          <>
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-500">
-                    <th className="text-left px-4 py-3 whitespace-nowrap">Order ID</th>
-                    <th className="text-left px-4 py-3 whitespace-nowrap">Marketplace</th>
-                    <th className="text-left px-4 py-3 whitespace-nowrap">Order Date</th>
-                    <th className="text-left px-4 py-3">Product Name</th>
-                    <th className="text-left px-4 py-3 whitespace-nowrap">SKU</th>
-                    <th className="text-right px-4 py-3 whitespace-nowrap">Qty</th>
-                    <th className="text-right px-4 py-3 whitespace-nowrap">Selling Price</th>
-                    <th className="text-right px-4 py-3 whitespace-nowrap">Total Amount</th>
-                    <th className="text-left px-4 py-3 whitespace-nowrap">Order Status</th>
-                    <th className="text-left px-4 py-3 whitespace-nowrap">Payment Status</th>
-                    <th className="text-right px-4 py-3 whitespace-nowrap">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {paginatedOrders.map((order) => (
-                    <tr key={order.id} className="hover:bg-slate-50/80">
-                      <td className="px-4 py-3 font-mono text-xs font-medium text-slate-900 whitespace-nowrap">
-                        {order.orderId}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+          <span>
+            Showing <strong className="text-slate-800 dark:text-slate-200">{visibleOrders.length}</strong>{' '}
+            unique orders (deduplicated by Marketplace + Seller Account + Order ID)
+          </span>
+          <span className="font-mono tabular-nums">
+            Total Gross:{' '}
+            <strong className="text-slate-900 dark:text-white">
+              {formatINR(
+                visibleOrders
+                  .filter((o) => o.orderStatus !== 'Cancelled')
+                  .reduce((s, o) => s + o.totalAmount, 0)
+              )}
+            </strong>
+          </span>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300">
+              <tr>
+                <th className="px-3.5 py-3 font-semibold whitespace-nowrap">Date</th>
+                <th className="px-3.5 py-3 font-semibold whitespace-nowrap">Order ID & Source</th>
+                <th className="px-3.5 py-3 font-semibold whitespace-nowrap">Firm / Account</th>
+                <th className="px-3.5 py-3 font-semibold">Product & SKU</th>
+                <th className="px-3.5 py-3 font-semibold text-right">Qty</th>
+                <th className="px-3.5 py-3 font-semibold text-right whitespace-nowrap">Total Sale</th>
+                <th className="px-3.5 py-3 font-semibold text-right whitespace-nowrap">COGS</th>
+                <th className="px-3.5 py-3 font-semibold text-right whitespace-nowrap">Charges</th>
+                <th className="px-3.5 py-3 font-semibold whitespace-nowrap">Order Status</th>
+                <th className="px-3.5 py-3 font-semibold whitespace-nowrap">Payment</th>
+                <th className="px-3.5 py-3 font-semibold text-right whitespace-nowrap">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {paginatedOrders.length === 0 ? (
+                <tr>
+                  <td colSpan={11} className="px-6 py-12 text-center text-sm text-slate-500 dark:text-slate-400">
+                    No orders match your filters. Click <strong>Add Order</strong> or import a CSV report.
+                  </td>
+                </tr>
+              ) : (
+                paginatedOrders.map((o) => {
+                  const totalCharges =
+                    (o.marketplaceCommission || 0) +
+                    (o.shippingCharge || 0) +
+                    (o.otherPlatformFees || 0);
+                  return (
+                    <tr
+                      key={o.id}
+                      className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
+                    >
+                      <td className="px-3.5 py-3 font-mono tabular-nums whitespace-nowrap text-slate-700 dark:text-slate-300">
+                        {formatDisplayDate(o.orderDate)}
                       </td>
-                      <td className="px-4 py-3 text-xs font-medium text-slate-700 whitespace-nowrap">
-                        {order.marketplace}
+                      <td className="px-3.5 py-3">
+                        <div className="font-mono font-semibold text-slate-900 dark:text-white">
+                          {o.orderId}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {o.marketplace} · {o.source === 'imported' ? 'Imported' : 'Manual'}
+                        </div>
                       </td>
-                      <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap tabular-nums">
-                        {formatDisplayDate(order.orderDate, settings.dateFormat)}
+                      <td className="px-3.5 py-3">
+                        <div className="font-medium text-slate-800 dark:text-slate-200">
+                          {o.sellerAccountName}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {o.firmName}
+                        </div>
                       </td>
-                      <td className="px-4 py-3 text-slate-900 max-w-[220px] truncate" title={order.productName}>
-                        {order.productName}
+                      <td className="px-3.5 py-3 max-w-[220px]">
+                        <div className="font-medium text-slate-900 dark:text-white truncate">
+                          {o.productName}
+                        </div>
+                        <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                          SKU: {o.sku}
+                        </div>
                       </td>
-                      <td className="px-4 py-3 font-mono text-xs text-slate-600 whitespace-nowrap">
-                        {order.sku}
+                      <td className="px-3.5 py-3 text-right font-mono tabular-nums">
+                        {formatIndianNumber(o.quantity)}
                       </td>
-                      <td className="px-4 py-3 text-right tabular-nums text-slate-700">
-                        {formatIndianNumber(order.quantity)}
+                      <td className="px-3.5 py-3 text-right font-mono tabular-nums font-medium text-slate-900 dark:text-white">
+                        {formatINR(o.totalAmount)}
                       </td>
-                      <td className="px-4 py-3 text-right tabular-nums text-slate-700 whitespace-nowrap">
-                        {formatINR(order.sellingPrice)}
+                      <td className="px-3.5 py-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                        {formatINR(o.productPurchaseCost)}
                       </td>
-                      <td className="px-4 py-3 text-right tabular-nums font-semibold text-slate-900 whitespace-nowrap">
-                        {formatINR(order.totalAmount)}
+                      <td className="px-3.5 py-3 text-right font-mono tabular-nums text-amber-700 dark:text-amber-400">
+                        {formatINR(totalCharges)}
                       </td>
-                      <td
-                        className={`px-4 py-3 text-xs font-semibold whitespace-nowrap ${statusTextColor(order.orderStatus)}`}
-                      >
-                        {order.orderStatus}
+                      <td className="px-3.5 py-3 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStatusModalOrder(o);
+                            setNextStatusValue(o.orderStatus);
+                            setStatusNote('');
+                          }}
+                          className={`hover:underline text-left ${statusTextColor(o.orderStatus)}`}
+                          title="Click to update order status (preserves history)"
+                        >
+                          {o.orderStatus}
+                        </button>
                       </td>
-                      <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">
-                        {order.paymentStatus}
+                      <td className="px-3.5 py-3 whitespace-nowrap text-slate-600 dark:text-slate-300">
+                        {o.paymentStatus}
                       </td>
-                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                      <td className="px-3.5 py-3 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
-                            onClick={() => setViewingOrder(order)}
-                            className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md"
-                            title="View details"
+                            onClick={() => setHistoryOrder(o)}
+                            className="p-1.5 text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 rounded"
+                            title="View status history"
                           >
-                            <Eye className="w-4 h-4" />
+                            <History className="w-3.5 h-3.5" />
                           </button>
                           <button
                             type="button"
-                            onClick={() => openEditModal(order)}
-                            className="p-1.5 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded-md"
+                            onClick={() => openEditModal(o)}
+                            className="p-1.5 text-slate-500 hover:text-slate-900 dark:hover:text-white rounded"
                             title="Edit order"
                           >
-                            <Edit2 className="w-4 h-4" />
+                            <Edit2 className="w-3.5 h-3.5" />
                           </button>
                           <button
                             type="button"
-                            onClick={() => setDeletingOrder(order)}
-                            className="p-1.5 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-md"
+                            onClick={() => setDeleteTarget(o)}
+                            className="p-1.5 text-slate-500 hover:text-red-600 dark:hover:text-red-400 rounded"
                             title="Delete order"
                           >
-                            <Trash2 className="w-4 h-4" />
+                            <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         </div>
                       </td>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
 
-            {/* Pagination */}
-            <div className="px-4 py-3 border-t border-slate-200 flex items-center justify-between text-xs text-slate-600">
-              <span className="tabular-nums">
-                Page {safePage} of {totalPages} ({matchingOrders.length} total)
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={safePage <= 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-40"
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                  Prev
-                </button>
-                <button
-                  type="button"
-                  disabled={safePage >= totalPages}
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-40"
-                >
-                  Next
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
+        {/* Pagination */}
+        {totalPages > 1 && (
+          <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
+            <span className="text-slate-500 dark:text-slate-400 tabular-nums">
+              Page {safePage} of {totalPages}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="px-3 py-1.5 border border-slate-300 dark:border-slate-700 rounded-md disabled:opacity-40"
+              >
+                Previous
+              </button>
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                className="px-3 py-1.5 border border-slate-300 dark:border-slate-700 rounded-md disabled:opacity-40"
+              >
+                Next
+              </button>
             </div>
-          </>
+          </div>
         )}
       </div>
 
       {/* Add / Edit Order Modal */}
       <Modal
         open={modalOpen}
-        title={editingOrder ? `Edit Order ${editingOrder.orderId}` : 'Add Marketplace Order'}
-        subtitle="Unique marketplace + Order ID prevents duplicate entries and double stock deductions."
+        title={editingOrder ? `Edit Order ${editingOrder.orderId}` : 'Add New Order'}
+        subtitle="Unique check enforced on Marketplace + Seller Account + Order ID"
         onClose={() => setModalOpen(false)}
+        maxWidthClass="max-w-3xl"
       >
-        <form onSubmit={handleSaveOrder} className="space-y-4">
+        <form onSubmit={handleSubmitOrder} className="space-y-4">
           {formError && (
-            <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+            <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
               {formError}
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Order ID *</label>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Order Date *
+              </label>
+              <input
+                type="date"
+                required
+                value={form.orderDate}
+                onChange={(e) => setForm({ ...form, orderDate: e.target.value })}
+                className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Order ID *
+              </label>
               <input
                 type="text"
                 required
                 disabled={Boolean(editingOrder)}
                 value={form.orderId}
                 onChange={(e) => setForm({ ...form, orderId: e.target.value })}
-                placeholder="e.g. 404-1234567-8901234"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg disabled:bg-slate-100"
+                placeholder="e.g. 408-1234567-8901234"
+                className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg disabled:opacity-60"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Marketplace *</label>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Seller Account (Firm · Marketplace) *
+              </label>
               <select
+                required
                 disabled={Boolean(editingOrder)}
-                value={form.marketplace}
-                onChange={(e) => setForm({ ...form, marketplace: e.target.value as Marketplace })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg disabled:bg-slate-100 bg-white"
+                value={form.sellerAccountId}
+                onChange={(e) => handleAccountChange(e.target.value)}
+                className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg disabled:opacity-60"
               >
-                <option value="Amazon">Amazon</option>
-                <option value="Flipkart">Flipkart</option>
+                {sellerAccounts.map((a) => {
+                  const f = firms.find((x) => x.id === a.firmId);
+                  return (
+                    <option key={a.id} value={a.id}>
+                      {a.accountName} ({f?.name || 'Firm'} · {a.marketplace})
+                    </option>
+                  );
+                })}
               </select>
             </div>
+          </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Order Date *</label>
-              <input
-                type="date"
-                required
-                value={form.orderDate}
-                onChange={(e) => setForm({ ...form, orderDate: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                 Link Existing Product (Optional)
               </label>
               <select
                 value={form.productId}
                 onChange={(e) => handleSelectProduct(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
               >
-                <option value="">-- Enter manually --</option>
+                <option value="">Manual entry</option>
                 {products.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.sku} — {p.name}
@@ -747,285 +711,316 @@ export function Orders() {
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Product Name *</label>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Product Name *
+              </label>
               <input
                 type="text"
                 required
                 value={form.productName}
                 onChange={(e) => setForm({ ...form, productName: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">SKU *</label>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                SKU *
+              </label>
               <input
                 type="text"
                 required
                 value={form.sku}
                 onChange={(e) => setForm({ ...form, sku: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono"
+                className="w-full px-3 py-2 text-sm font-mono uppercase bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
               />
             </div>
+          </div>
 
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Quantity *</label>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Quantity *
+              </label>
               <input
                 type="number"
                 min={1}
                 required
                 value={form.quantity}
-                onChange={(e) => setForm({ ...form, quantity: Number(e.target.value) })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"
+                onChange={(e) => setForm({ ...form, quantity: e.target.value })}
+                className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
               />
             </div>
-
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Selling Price (₹ per unit) *
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Unit Selling Price (₹) *
               </label>
               <input
                 type="number"
-                step="0.01"
                 min={0}
+                step="0.01"
                 required
                 value={form.sellingPrice}
-                onChange={(e) => setForm({ ...form, sellingPrice: Number(e.target.value) })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"
+                onChange={(e) => setForm({ ...form, sellingPrice: e.target.value })}
+                className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
               />
             </div>
-
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Order Status</label>
-              <select
-                value={form.orderStatus}
-                onChange={(e) => setForm({ ...form, orderStatus: e.target.value as OrderStatus })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-              >
-                {STATUS_FILTERS.filter((s) => s !== 'All').map((st) => (
-                  <option key={st} value={st}>
-                    {st}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Payment Status</label>
-              <select
-                value={form.paymentStatus}
-                onChange={(e) =>
-                  setForm({ ...form, paymentStatus: e.target.value as PaymentStatus })
-                }
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-              >
-                {PAYMENT_STATUSES.map((ps) => (
-                  <option key={ps} value={ps}>
-                    {ps}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Marketplace Fee (₹)
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Total Purchase Cost (₹)
               </label>
               <input
                 type="number"
-                step="0.01"
                 min={0}
-                value={form.marketplaceFee}
-                onChange={(e) => setForm({ ...form, marketplaceFee: e.target.value })}
-                placeholder="Auto-estimated if blank"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"
+                step="0.01"
+                value={form.productPurchaseCost}
+                onChange={(e) => setForm({ ...form, productPurchaseCost: e.target.value })}
+                className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
               />
             </div>
-
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                 Shipping Charge (₹)
               </label>
               <input
                 type="number"
-                step="0.01"
                 min={0}
+                step="0.01"
                 value={form.shippingCharge}
                 onChange={(e) => setForm({ ...form, shippingCharge: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"
+                className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
               />
             </div>
+          </div>
 
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Settlement Status
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Marketplace Commission (₹)
+              </label>
+              <input
+                type="number"
+                min={0}
+                step="0.01"
+                value={form.marketplaceCommission}
+                onChange={(e) => setForm({ ...form, marketplaceCommission: e.target.value })}
+                className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Other Platform Fees (₹)
+              </label>
+              <input
+                type="number"
+                min={0}
+                step="0.01"
+                value={form.otherPlatformFees}
+                onChange={(e) => setForm({ ...form, otherPlatformFees: e.target.value })}
+                className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Order Status *
               </label>
               <select
-                value={form.settlementStatus}
-                onChange={(e) =>
-                  setForm({ ...form, settlementStatus: e.target.value as SettlementStatus })
-                }
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                value={form.orderStatus}
+                onChange={(e) => setForm({ ...form, orderStatus: e.target.value as OrderStatus })}
+                className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
               >
-                {SETTLEMENT_STATUSES.map((ss) => (
-                  <option key={ss} value={ss}>
-                    {ss}
+                {ORDER_STATUSES.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
                   </option>
                 ))}
               </select>
             </div>
-
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Settled Payout (₹)
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Payment Status *
               </label>
-              <input
-                type="number"
-                step="0.01"
-                value={form.settledAmount}
-                onChange={(e) => setForm({ ...form, settledAmount: e.target.value })}
-                placeholder="Enter after marketplace payout"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"
-              />
+              <select
+                value={form.paymentStatus}
+                onChange={(e) => setForm({ ...form, paymentStatus: e.target.value as PaymentStatus })}
+                className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+              >
+                {PAYMENT_STATUSES.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
 
+          <div>
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+              Remarks
+            </label>
+            <input
+              type="text"
+              value={form.remarks}
+              onChange={(e) => setForm({ ...form, remarks: e.target.value })}
+              placeholder="Optional order notes or courier tracking reference"
+              className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+            />
+          </div>
+
           {!editingOrder && (
-            <label className="flex items-center gap-2 text-xs text-slate-700 pt-1">
+            <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
               <input
                 type="checkbox"
-                checked={form.deductStock}
-                onChange={(e) => setForm({ ...form, deductStock: e.target.checked })}
-                className="rounded border-slate-300 text-blue-600"
+                checked={form.autoDeductStock}
+                onChange={(e) => setForm({ ...form, autoDeductStock: e.target.checked })}
+                className="rounded border-slate-300"
               />
-              Automatically deduct {form.quantity} unit(s) from matching SKU inventory (atomic
-              transaction)
+              Automatically deduct quantity from matching product stock and record stock movement
             </label>
           )}
 
-          <div className="flex items-center justify-between pt-4 border-t border-slate-200">
-            <div className="text-xs text-slate-500">
-              Order Total:{' '}
-              <span className="font-semibold text-slate-900 tabular-nums">
-                {formatINR(round2(form.sellingPrice * form.quantity))}
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setModalOpen(false)}
-                className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={saving}
-                className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 rounded-lg"
-              >
-                {saving ? 'Saving...' : editingOrder ? 'Update Order' : 'Save Order'}
-              </button>
-            </div>
+          <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => setModalOpen(false)}
+              className="px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded-lg"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="px-5 py-2 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 rounded-lg"
+            >
+              {saving ? 'Saving...' : editingOrder ? 'Save Changes' : 'Create Order'}
+            </button>
           </div>
         </form>
       </Modal>
 
-      {/* Order Details Modal */}
+      {/* Quick Status Transition Modal */}
       <Modal
-        open={Boolean(viewingOrder)}
-        title={`Order ${viewingOrder?.orderId ?? ''}`}
-        subtitle={
-          viewingOrder
-            ? `${viewingOrder.marketplace} · ${formatDisplayDate(viewingOrder.orderDate, settings.dateFormat)}`
-            : ''
-        }
-        onClose={() => setViewingOrder(null)}
+        open={Boolean(statusModalOrder)}
+        title={`Update Status — ${statusModalOrder?.orderId || ''}`}
+        subtitle="Status transitions are logged in history without creating duplicate orders"
+        onClose={() => setStatusModalOrder(null)}
+        maxWidthClass="max-w-md"
+      >
+        <form onSubmit={handleStatusUpdate} className="space-y-4">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+              New Order Status
+            </label>
+            <select
+              value={nextStatusValue}
+              onChange={(e) => setNextStatusValue(e.target.value as OrderStatus)}
+              className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+            >
+              {ORDER_STATUSES.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+              Transition Note (Optional)
+            </label>
+            <input
+              type="text"
+              value={statusNote}
+              onChange={(e) => setStatusNote(e.target.value)}
+              placeholder="e.g. Dispatched via Easy Ship / Delivered to customer"
+              className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setStatusModalOrder(null)}
+              className="px-4 py-2 text-xs font-medium border border-slate-300 dark:border-slate-700 rounded-lg"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
+            >
+              {saving ? 'Updating...' : 'Update Status'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Order Status History Modal */}
+      <Modal
+        open={Boolean(historyOrder)}
+        title={`Order History — ${historyOrder?.orderId || ''}`}
+        subtitle={`${historyOrder?.firmName || ''} · ${historyOrder?.sellerAccountName || ''} (${historyOrder?.marketplace || ''})`}
+        onClose={() => setHistoryOrder(null)}
         maxWidthClass="max-w-lg"
       >
-        {viewingOrder && (
-          <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
-            <DetailRow label="Product" value={viewingOrder.productName} full />
-            <DetailRow label="SKU" value={viewingOrder.sku} mono />
-            <DetailRow label="Quantity" value={String(viewingOrder.quantity)} mono />
-            <DetailRow label="Unit Selling Price" value={formatINR(viewingOrder.sellingPrice)} mono />
-            <DetailRow label="Total Order Value" value={formatINR(viewingOrder.totalAmount)} mono />
-            <DetailRow label="Order Status" value={viewingOrder.orderStatus} />
-            <DetailRow label="Payment Status" value={viewingOrder.paymentStatus} />
-            <DetailRow
-              label="Marketplace Fee"
-              value={
-                viewingOrder.marketplaceFee !== undefined
-                  ? formatINR(viewingOrder.marketplaceFee)
-                  : 'Estimated from defaults'
-              }
-              mono
-            />
-            <DetailRow
-              label="Shipping Charge"
-              value={
-                viewingOrder.shippingCharge !== undefined
-                  ? formatINR(viewingOrder.shippingCharge)
-                  : 'Estimated from defaults'
-              }
-              mono
-            />
-            <DetailRow
-              label="Unit Cost Snapshot"
-              value={
-                viewingOrder.productCostSnapshot !== undefined
-                  ? formatINR(viewingOrder.productCostSnapshot)
-                  : 'From Product Master'
-              }
-              mono
-            />
-            <DetailRow
-              label="Settlement Status"
-              value={viewingOrder.settlementStatus || 'Unreconciled'}
-            />
-            <DetailRow
-              label="Settled Payout"
-              value={
-                viewingOrder.settledAmount !== undefined && viewingOrder.settledAmount > 0
-                  ? formatINR(viewingOrder.settledAmount)
-                  : 'Pending settlement'
-              }
-              mono
-            />
-            <DetailRow label="Customer State" value={viewingOrder.customerState || '—'} />
-          </dl>
+        {historyOrder && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-3 text-xs p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+              <div>
+                <span className="text-slate-500 dark:text-slate-400">Product:</span>{' '}
+                <span className="font-medium text-slate-900 dark:text-white">
+                  {historyOrder.productName} ({historyOrder.sku})
+                </span>
+              </div>
+              <div>
+                <span className="text-slate-500 dark:text-slate-400">Amount:</span>{' '}
+                <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                  {formatINR(historyOrder.totalAmount)}
+                </span>
+              </div>
+              <div>
+                <span className="text-slate-500 dark:text-slate-400">Current Status:</span>{' '}
+                <span className="font-semibold text-blue-600 dark:text-blue-400">
+                  {historyOrder.orderStatus}
+                </span>
+              </div>
+              <div>
+                <span className="text-slate-500 dark:text-slate-400">Source:</span>{' '}
+                <span>{historyOrder.source === 'imported' ? 'Imported Report' : 'Manual Entry'}</span>
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Status Timeline ({historyOrder.statusHistory?.length || 0} events)
+              </h3>
+              <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg">
+                {(historyOrder.statusHistory || []).map((entry, idx) => (
+                  <div key={idx} className="px-3.5 py-2.5 flex items-start justify-between gap-3 text-xs">
+                    <div>
+                      <p className="font-semibold text-slate-900 dark:text-white">{entry.status}</p>
+                      {entry.note && (
+                        <p className="text-slate-500 dark:text-slate-400 mt-0.5">{entry.note}</p>
+                      )}
+                    </div>
+                    <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                      {entry.changedAt}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
         )}
       </Modal>
 
-      {/* Delete Confirmation */}
       <ConfirmDialog
-        open={Boolean(deletingOrder)}
+        open={Boolean(deleteTarget)}
         title="Delete Order"
-        message={`Are you sure you want to permanently delete ${deletingOrder?.marketplace} order ${deletingOrder?.orderId}? This recalculates dashboard totals immediately.`}
+        message={`Are you sure you want to permanently delete Order ${deleteTarget?.orderId} (${deleteTarget?.sellerAccountName})? This cannot be undone.`}
         loading={saving}
-        onConfirm={() => void handleDeleteOrder()}
-        onCancel={() => setDeletingOrder(null)}
+        onConfirm={() => void handleConfirmDelete()}
+        onCancel={() => setDeleteTarget(null)}
       />
-    </div>
-  );
-}
-
-function DetailRow({
-  label,
-  value,
-  mono,
-  full,
-}: {
-  label: string;
-  value: string;
-  mono?: boolean;
-  full?: boolean;
-}) {
-  return (
-    <div className={full ? 'col-span-2' : ''}>
-      <dt className="text-xs text-slate-500">{label}</dt>
-      <dd className={`text-sm font-medium text-slate-900 mt-0.5 ${mono ? 'font-mono tabular-nums' : ''}`}>
-        {value}
-      </dd>
     </div>
   );
 }
